@@ -21,7 +21,9 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6  # v6+ handles SHA-256 repos (checkout#2439)
+        env:
+          GIT_DEFAULT_HASH: sha256
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
