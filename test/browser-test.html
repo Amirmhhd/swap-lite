@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>SwapLite browser test</title>
+<body><pre id="out">RUNNING</pre>
+<script type="module">
+import * as C from '../app/js/core.js';
+import { convertFile, mergePdfs, imagesToOnePdf } from '../app/js/converters.js';
+
+const results = [];
+const check = (name, cond, extra = '') => {
+  results.push(`${cond ? 'PASS' : 'FAIL'} ${name} ${extra}`);
+  if (!cond) throw new Error(`${name} ${extra}`);
+};
+const file = (data, name, type) => new File([data], name, { type });
+
+try {
+  // image: canvas PNG -> jpg/webp/bmp/ico/pdf + shrink
+  const canvas = document.createElement('canvas');
+  canvas.width = 800; canvas.height = 600;
+  const ctx = canvas.getContext('2d');
+  const grad = ctx.createLinearGradient(0, 0, 800, 600);
+  grad.addColorStop(0, '#2dd4bf'); grad.addColorStop(1, '#fb923c');
+  ctx.fillStyle = grad; ctx.fillRect(0, 0, 800, 600);
+  ctx.fillStyle = '#fff'; ctx.font = 'bold 80px sans-serif';
+  ctx.fillText('SwapLite', 60, 300);
+  const pngBlob = await new Promise((r) => canvas.toBlob(r, 'image/png'));
+  const pngFile = file(pngBlob, 'photo.png', 'image/png');
+  for (const target of ['jpg', 'webp', 'bmp', 'ico', 'svg', 'pdf']) {
+    const [out] = await convertFile(pngFile, target, { quality: 80, maxDim: 400 });
+    check(`image->${target}`, out.blob.size > 100, `${out.name} ${out.blob.size}B`);
+  }
+  const [shrunk] = await convertFile(pngFile, 'jpg', { quality: 85, maxDim: 1920, targetKB: 20 });
+  check('image targetKB<=~20', shrunk.blob.size <= 22 * 1024, `${shrunk.blob.size}B`);
+
+  // pdf -> md/txt/html/png/split + merge
+  const pdfBytes = C.textToPdf('# The Quick Brown Fox\n\nJumps over the lazy dog. This paragraph is long enough to wrap across more than one line on the page for sure.\n\n## Second Section\n\n- alpha point\n- beta point\n');
+  const pdfFile = file(pdfBytes, 'doc.pdf', 'application/pdf');
+  const [md] = await convertFile(pdfFile, 'md', {});
+  const mdText = await md.blob.text();
+  check('pdf->md heading', /# The Quick Brown Fox/.test(mdText), JSON.stringify(mdText.slice(0, 120)));
+  check('pdf->md bullet', /- alpha point/.test(mdText));
+  const [pageImg] = await convertFile(pdfFile, 'png', { pdfScale: 1 });
+  check('pdf->png', pageImg.blob.size > 1000, `${pageImg.blob.size}B`);
+  const [split] = await convertFile(pdfFile, 'pdf-split', {});
+  check('pdf split zip', split.blob.size > 500);
+  const [merged] = await mergePdfs([pdfFile, pdfFile]);
+  check('pdf merge', merged.blob.size > pdfBytes.length);
+  const [imgPdf] = await imagesToOnePdf([pngFile, pngFile], {});
+  check('images->pdf', imgPdf.blob.size > 1000);
+
+  // audio: wav tone -> mp3/wav
+  const ch = new Float32Array(44100).map((_, i) => Math.sin(i / 44100 * 440 * 2 * Math.PI) * 0.5);
+  const wavFile = file(C.wavEncode([ch, ch], 44100), 'tone.wav', 'audio/wav');
+  const [mp3] = await convertFile(wavFile, 'mp3', { audioBitrate: 128 });
+  const mp3Head = new Uint8Array(await mp3.blob.slice(0, 3).arrayBuffer());
+  check('audio->mp3', mp3.blob.size > 2000, `${mp3.blob.size}B head=${[...mp3Head]}`);
+  const [wav2] = await convertFile(wavFile, 'wav', { mono: true, sampleRate: 22050 });
+  check('audio->wav mono 22k', wav2.blob.size > 40000 && wav2.blob.size < 60000, `${wav2.blob.size}B`);
+
+  // docs & sheets
+  const docxFile = file(await C.textToDocx('# Report\n\nHello **bold**.\n\n- one\n'), 'r.docx');
+  const [docxMd] = await convertFile(docxFile, 'md', {});
+  check('docx->md', /# Report/.test(await docxMd.blob.text()));
+  const csvFile = file('name,score\nAli,95\nSara,88\n', 's.csv', 'text/csv');
+  const [xlsx] = await convertFile(csvFile, 'xlsx', {});
+  check('csv->xlsx', xlsx.blob.size > 1000);
+  const [json] = await convertFile(csvFile, 'json', {});
+  check('csv->json', JSON.parse(await json.blob.text())[0].score === 95);
+
+  // zip extract + universal
+  const zipFile = file(await C.zipCreate([{ name: 'a.txt', data: new TextEncoder().encode('hi') }]), 'x.zip');
+  const extracted = await convertFile(zipFile, 'zip-extract', {});
+  check('zip extract', extracted.length === 1 && (await extracted[0].blob.text()) === 'hi');
+
+  results.push('ALL PASS');
+} catch (err) {
+  results.push('ERROR ' + (err.stack || err));
+}
+document.getElementById('out').textContent = results.join('\n');
+document.title = results.includes('ALL PASS') ? 'PASS' : 'FAIL';
+</script>
+</body>

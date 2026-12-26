@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>SwapLite — PDF, photo, audio &amp; file converter</title>
+<meta name="description" content="Tiny, fast, offline file converter for Windows and Android. PDF to Markdown, shrink photos, convert images, audio, video, documents and more. Files never leave your device.">
+<meta name="theme-color" content="#0b1220">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <svg class="logo" viewBox="0 0 64 64" aria-hidden="true">
+      <defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0" stop-color="#2dd4bf"/><stop offset="1" stop-color="#fb923c"/>
+      </linearGradient></defs>
+      <rect x="2" y="2" width="60" height="60" rx="16" fill="url(#g)"/>
+      <path d="M18 24h24m0 0-7-7m7 7-7 7M46 42H22m0 0 7-7m-7 7 7 7"
+        stroke="#0b1220" stroke-width="5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+    </svg>
+    <div>
+      <h1>SwapLite</h1>
+      <p>Convert anything. Tiny, fast, offline.</p>
+    </div>
+  </div>
+  <div class="top-actions">
+    <span class="badge" title="Conversion happens on your device">🔒 100% on-device</span>
+    <button id="installBtn" class="btn ghost" hidden>Install app</button>
+    <button id="themeBtn" class="btn ghost icon" aria-label="Toggle theme">◐</button>
+  </div>
+</header>
+
+<main>
+  <section id="drop" class="drop" tabindex="0" role="button"
+      aria-label="Drop files here or click to choose files">
+    <div class="drop-icon">⇄</div>
+    <p class="drop-title">Drop files here</p>
+    <p class="drop-sub">or click to browse · paste an image · batch supported</p>
+    <input id="fileInput" type="file" multiple hidden
+      accept=".pdf,.jpg,.jpeg,.png,.webp,.gif,.bmp,.avif,.svg,.ico,.heic,.heif,.mp3,.wav,.ogg,.opus,.flac,.m4a,.aac,.webm,.mp4,.mov,.mkv,.docx,.pptx,.epub,.md,.markdown,.txt,.html,.htm,.rtf,.xlsx,.csv,.tsv,.json,.xml,.zip,.gz">
+  </section>
+
+  <section id="features" class="features" aria-label="What SwapLite converts">
+    <button class="feature" data-accept=".pdf"><span>📄</span><b>PDF → Markdown</b><small>also text, HTML, page images, split &amp; merge</small></button>
+    <button class="feature" data-accept="image/*"><span>🖼️</span><b>Shrink photos</b><small>JPG · PNG · WebP · BMP · ICO · SVG · PDF, target KB</small></button>
+    <button class="feature" data-accept="audio/*,.flac,.m4a,.opus"><span>🎵</span><b>Audio swap</b><small>MP3 · WAV · Opus · OGG, bitrate, trim, normalize</small></button>
+    <button class="feature" data-accept="video/*"><span>🎬</span><b>Video &amp; GIF</b><small>MP4 · WebM · GIF · extract audio · thumbnail</small></button>
+    <button class="feature" data-accept=".docx,.pptx,.epub,.md,.txt,.html,.rtf"><span>📝</span><b>Documents</b><small>Word · PowerPoint · EPUB · Markdown · HTML · PDF</small></button>
+    <button class="feature" data-accept=".xlsx,.csv,.json,.xml"><span>📊</span><b>Sheets &amp; data</b><small>Excel · CSV · JSON · XML · Markdown tables</small></button>
+    <button class="feature" data-accept=".zip,.gz"><span>🗜️</span><b>Archives</b><small>ZIP create/extract · GZIP · Base64 · SHA-256</small></button>
+    <button class="feature" id="textToolsCard"><span>⌨️</span><b>Text tools</b><small>Markdown, CSV, JSON, Base64, hash — no file needed</small></button>
+  </section>
+
+  <section id="queueSection" hidden>
+    <div class="queue-head">
+      <h2 id="queueTitle">Files</h2>
+      <div class="queue-actions">
+        <button id="mergePdfBtn" class="btn ghost" hidden>Merge PDFs</button>
+        <button id="imagesPdfBtn" class="btn ghost" hidden>Images → 1 PDF</button>
+        <button id="zipAllBtn" class="btn ghost" hidden>ZIP all</button>
+        <button id="clearBtn" class="btn ghost">Clear</button>
+      </div>
+    </div>
+
+    <details id="options" class="options" open>
+      <summary>Options</summary>
+      <div class="options-grid">
+        <fieldset data-cats="image pdf video">
+          <legend>Image</legend>
+          <label>Quality <output id="qualityOut">82</output>
+            <input id="optQuality" type="range" min="10" max="100" value="82"></label>
+          <label>Max size
+            <select id="optMaxDim">
+              <option value="0">Original</option><option value="3840">3840 px</option>
+              <option value="2560">2560 px</option><option value="1920" selected>1920 px</option>
+              <option value="1280">1280 px</option><option value="800">800 px</option>
+              <option value="480">480 px</option>
+            </select></label>
+          <label>Target KB <input id="optTargetKB" type="number" min="0" placeholder="off"></label>
+          <label>Rotate
+            <select id="optRotate">
+              <option value="0">0°</option><option value="90">90°</option>
+              <option value="180">180°</option><option value="270">270°</option>
+            </select></label>
+          <label class="check"><input id="optGrayscale" type="checkbox"> Grayscale</label>
+          <label class="check"><input id="optFlip" type="checkbox"> Flip</label>
+        </fieldset>
+
+        <fieldset data-cats="audio video">
+          <legend>Audio</legend>
+          <label>Bitrate
+            <select id="optAudioBitrate">
+              <option value="64">64 kbps</option><option value="96">96 kbps</option>
+              <option value="128">128 kbps</option><option value="192" selected>192 kbps</option>
+              <option value="256">256 kbps</option><option value="320">320 kbps</option>
+            </select></label>
+          <label>Sample rate
+            <select id="optSampleRate">
+              <option value="0" selected>Keep</option><option value="48000">48 kHz</option>
+              <option value="44100">44.1 kHz</option><option value="32000">32 kHz</option>
+              <option value="22050">22.05 kHz</option><option value="16000">16 kHz</option>
+            </select></label>
+          <label>Trim start (s) <input id="optTrimStart" type="number" min="0" step="0.1" placeholder="0"></label>
+          <label>Trim end (s) <input id="optTrimEnd" type="number" min="0" step="0.1" placeholder="end"></label>
+          <label class="check"><input id="optMono" type="checkbox"> Mono (smaller)</label>
+          <label class="check"><input id="optNormalize" type="checkbox"> Normalize volume</label>
+        </fieldset>
+
+        <fieldset data-cats="video">
+          <legend>Video / GIF</legend>
+          <label>Max height
+            <select id="optVideoHeight">
+              <option value="0">Original</option><option value="1080">1080p</option>
+              <option value="720" selected>720p</option><option value="480">480p</option>
+              <option value="360">360p</option>
+            </select></label>
+          <label>Video bitrate
+            <select id="optVideoBitrate">
+              <option value="0.8">0.8 Mbps</option><option value="1.5">1.5 Mbps</option>
+              <option value="2.5" selected>2.5 Mbps</option><option value="5">5 Mbps</option>
+              <option value="10">10 Mbps</option>
+            </select></label>
+          <label>GIF fps <input id="optGifFps" type="number" min="2" max="24" value="10"></label>
+          <label>GIF width <input id="optGifWidth" type="number" min="120" max="960" step="20" value="480"></label>
+        </fieldset>
+
+        <fieldset data-cats="pdf">
+          <legend>PDF</legend>
+          <label>Pages <input id="optPdfPages" type="text" placeholder="all, e.g. 1-3,5"></label>
+          <label>Page image scale
+            <select id="optPdfScale">
+              <option value="1">1× (small)</option><option value="2" selected>2×</option>
+              <option value="3">3× (sharp)</option>
+            </select></label>
+        </fieldset>
+      </div>
+      <p id="realtimeHint" class="hint" hidden>Note: video re-encode and Opus/OGG run in real time (a 1-minute clip takes ~1 minute). MP3/WAV/image/PDF conversions are fast.</p>
+    </details>
+
+    <ul id="queue" class="queue"></ul>
+
+    <div class="convert-bar">
+      <button id="convertBtn" class="btn primary big">Convert</button>
+      <button id="downloadAllBtn" class="btn ghost big" hidden>Download all (.zip)</button>
+      <span id="summary" class="summary" role="status"></span>
+    </div>
+  </section>
+
+  <section id="textTools" class="text-tools" hidden>
+    <div class="queue-head">
+      <h2>Text tools</h2>
+      <button id="closeTextTools" class="btn ghost">Close</button>
+    </div>
+    <div class="text-grid">
+      <label>Input<textarea id="textIn" rows="10" placeholder="Paste Markdown, CSV, JSON, text…"></textarea></label>
+      <label>Output<textarea id="textOut" rows="10" readonly placeholder="Result appears here"></textarea></label>
+    </div>
+    <div class="text-actions">
+      <select id="textOp" aria-label="Text operation">
+        <option value="md-html">Markdown → HTML</option>
+        <option value="html-md">HTML → Markdown</option>
+        <option value="csv-json">CSV → JSON</option>
+        <option value="json-csv">JSON → CSV</option>
+        <option value="json-format">JSON format</option>
+        <option value="json-minify">JSON minify</option>
+        <option value="b64-enc">Base64 encode</option>
+        <option value="b64-dec">Base64 decode</option>
+        <option value="url-enc">URL encode</option>
+        <option value="url-dec">URL decode</option>
+        <option value="sha256">SHA-256 hash</option>
+        <option value="upper">UPPERCASE</option>
+        <option value="lower">lowercase</option>
+        <option value="title">Title Case</option>
+        <option value="count">Word / character count</option>
+      </select>
+      <button id="textRun" class="btn primary">Run</button>
+      <button id="textCopy" class="btn ghost">Copy output</button>
+      <button id="textDownload" class="btn ghost">Download</button>
+    </div>
+  </section>
+
+  <footer>
+    <p>SwapLite runs entirely on your device — no uploads, no account, works offline after first load.
+    Install it on Windows (Edge/Chrome → Install) or Android (Add to Home screen), or use the native builds from GitHub Releases.</p>
+  </footer>
+</main>
+<div id="dragOverlay" class="drag-overlay" hidden>Drop to add files</div>
+<script type="module" src="js/main.js"></script>
+</body>
+</html>

@@ -1,0 +1,13 @@
+node_modules/
+dist/
+.DS_Store
+*.log
+
+# Rust / Tauri build output
+src-tauri/target/
+src-tauri/gen/
+
+# Generated binary icons (python3 tools/make_icons.py)
+app/icons/*.png
+src-tauri/icons/*.png
+src-tauri/icons/*.ico
