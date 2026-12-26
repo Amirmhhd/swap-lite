@@ -21,21 +21,19 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
-      - uses: actions/checkout@v6  # v6+ handles SHA-256 repos (checkout#2439)
+      - uses: actions/checkout@v7  # v6+ handles SHA-256 repos (checkout#2439)
         env:
           GIT_DEFAULT_HASH: sha256
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - name: Generate icons
         run: |
           pip install pillow
           python3 tools/make_icons.py
-      - uses: actions/configure-pages@v5
-        with:
-          enablement: true
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/configure-pages@v6
+      - uses: actions/upload-pages-artifact@v5
         with:
           path: app
       - id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5
