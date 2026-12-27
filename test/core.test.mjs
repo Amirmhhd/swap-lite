@@ -140,3 +140,60 @@ test('rtf, xml, base64, sha256, page ranges', async () => {
   assert.deepEqual(C.parsePageRange('', 3), [0, 1, 2]);
   assert.equal(C.fmtBytes(1536), '1.5 KB');
 });
+
+test('audit fixes: zip CRC, safe links, page range, csv, pdf latin1, odt, sparse xlsx', async () => {
+  // corrupt stored byte -> CRC error, not silent acceptance
+  const zip = await C.zipCreate([{ name: 'a.txt', data: enc.encode('hello world'), compress: false }]);
+  const corrupt = new Uint8Array(zip);
+  corrupt[corrupt.indexOf(0x68)] ^= 0xff; // flip 'h' in stored data
+  await assert.rejects(() => C.zipRead(corrupt), /CRC mismatch/);
+  await assert.rejects(() => C.zipRead(zip, { maxTotalBytes: 4 }), /zip bomb/);
+
+  // javascript: links are neutralized in generated HTML
+  const html = C.mdToHtml('[x](javascript:alert(1)) and [ok](https://example.com)');
+  assert.ok(!html.includes('javascript:'), html);
+  assert.ok(html.includes('https://example.com'));
+  assert.ok(!C.htmlToMd('<a href="javascript:alert(1)">x</a>').includes('javascript:'));
+
+  // page range validation
+  assert.throws(() => C.parsePageRange('abc', 5), /Invalid page range/);
+  assert.throws(() => C.parsePageRange('99', 5), /selects no pages/);
+
+  // csv: quote mid-field is literal; leading zeros preserved in JSON
+  assert.deepEqual(C.csvParse('a"b,c\n1,2'), [['a"b', 'c'], ['1', '2']]);
+  assert.equal(JSON.parse(C.csvToJson('code\n0123'))[0].code, '0123');
+
+  // htmlToMd: separator width matches table, every table gets one
+  const md = C.htmlToMd(
+    '<table><tr><td>a</td><td>b</td></tr><tr><td>1</td><td>2</td></tr></table>' +
+    '<table><tr><td>x</td></tr><tr><td>y</td></tr></table>');
+  assert.match(md, /\| --- \| --- \|/);
+  assert.equal(md.split('\n').filter((l) => /^\|[-| ]+\|$/.test(l)).length, 2);
+
+  // generated PDF: café is single-byte Latin-1, not UTF-8 mojibake
+  const pdf = C.textToPdf('café', { markdown: false });
+  const pdfText = Buffer.from(pdf).toString('latin1');
+  assert.ok(pdfText.includes('(café)'), 'latin1 é in content stream');
+  assert.ok(!pdfText.includes('cafÃ©'));
+
+  // odt extraction
+  const odt = await C.zipCreate([{
+    name: 'content.xml',
+    data: enc.encode('<office><text:h>Title</text:h><text:p>Hello odt</text:p></office>'),
+  }]);
+  assert.match(await C.odtToMarkdown(odt), /## Title[\s\S]*Hello odt/);
+
+  // xlsx sparse rows keep their row numbers; absolute rel target resolves
+  const xlsx = await C.zipCreate([
+    { name: 'xl/workbook.xml', data: enc.encode('<workbook><sheets><sheet name="S" r:id="rId1"/></sheets></workbook>') },
+    { name: 'xl/_rels/workbook.xml.rels', data: enc.encode('<Relationships><Relationship Id="rId1" Target="/xl/worksheets/sheet1.xml"/></Relationships>') },
+    { name: 'xl/worksheets/sheet1.xml', data: enc.encode(
+      '<worksheet><sheetData>' +
+      '<row r="1"><c r="A1" t="inlineStr"><is><t>head</t></is></c></row>' +
+      '<row r="5"><c r="A5" t="inlineStr"><is><t>deep</t></is></c></row>' +
+      '</sheetData></worksheet>') },
+  ]);
+  const sheets = await C.xlsxToSheets(xlsx);
+  assert.equal(sheets[0].rows.length, 5);
+  assert.equal(sheets[0].rows[4][0], 'deep');
+});

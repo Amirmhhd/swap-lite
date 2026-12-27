@@ -7,8 +7,12 @@ export const isTauri = () => Boolean(window.__TAURI__?.core?.invoke);
 
 export async function saveBlob(blob, name) {
   if (isTauri()) {
-    const data = Array.from(new Uint8Array(await blob.arrayBuffer()));
-    await window.__TAURI__.core.invoke('save_file', { name, data });
+    // Raw binary IPC (no JSON number-array blow-up on large outputs);
+    // the file name travels in a header.
+    const data = new Uint8Array(await blob.arrayBuffer());
+    await window.__TAURI__.core.invoke('save_file', data, {
+      headers: { 'x-file-name': encodeURIComponent(name) },
+    });
     return;
   }
   const url = URL.createObjectURL(blob);
@@ -51,7 +55,7 @@ export function outputsFor(file) {
         out('jpg', 'JPG photo'), out('webp', 'WebP (smallest)'), out('png', 'PNG'),
         out('bmp', 'BMP'), out('ico', 'ICO icon'), out('svg', 'SVG'), out('pdf', 'PDF'),
         ...universal,
-      ].filter((o) => o.id !== ext && !(ext === 'jpeg' && o.id === 'jpg') || o.id === 'jpg');
+      ].filter((o) => o.id === 'jpg' || (o.id !== ext && !(ext === 'jpeg' && o.id === 'jpg'))); // JPG always offered (re-shrink)
     case 'pdf':
       return [
         out('md', 'Markdown (.md)'), out('txt', 'Plain text'), out('html', 'HTML'),
@@ -115,11 +119,20 @@ export async function convertFile(file, target, opts = {}, onProgress = () => {}
     return result(`${base}.sha256.txt`, `${hex}  ${file.name}\n`, 'txt');
   }
   if (target === 'zip-extract') {
-    const entries = await C.zipRead(await file.arrayBuffer());
-    if (!entries.length) throw new Error('ZIP is empty');
-    return entries
-      .filter((e) => !e.name.startsWith('__MACOSX/'))
-      .map((e) => ({ name: e.name.split('/').pop(), blob: blobOf(e.data, C.extOf(e.name)) }));
+    const entries = (await C.zipRead(await file.arrayBuffer()))
+      .filter((e) => !e.name.startsWith('__MACOSX/') && !e.name.endsWith('/'));
+    if (!entries.length) throw new Error('ZIP contains no files to extract');
+    const seen = new Map();
+    return entries.map((e) => {
+      let name = e.name.split('/').pop() || 'file';
+      const n = (seen.get(name) || 0) + 1;
+      seen.set(name, n);
+      if (n > 1) {
+        const dot = name.lastIndexOf('.');
+        name = dot > 0 ? `${name.slice(0, dot)} (${n})${name.slice(dot)}` : `${name} (${n})`;
+      }
+      return { name, blob: blobOf(e.data, C.extOf(e.name)) };
+    });
   }
   switch (cat) {
     case 'image': return convertImage(file, target, opts, onProgress);
@@ -234,6 +247,7 @@ async function convertImage(file, target, opts, onProgress) {
     return result(file.name, file, 'svg');
   }
   const img = await decodeImage(file);
+  try {
   onProgress(0.4, 'Decoded');
   const needBg = ['jpg', 'bmp'].includes(target);
   const canvas = drawToCanvas(img, {
@@ -259,6 +273,9 @@ async function convertImage(file, target, opts, onProgress) {
   const blob = await encodeCanvas(canvas, target, opts);
   onProgress(1, 'Done');
   return [{ name: `${base}.${target === 'jpg' ? 'jpg' : target}`, blob }];
+  } finally {
+    img.close?.(); // release ImageBitmap GPU/CPU memory
+  }
 }
 
 export async function imagesToOnePdf(files, opts = {}, onProgress = () => {}) {
@@ -266,6 +283,7 @@ export async function imagesToOnePdf(files, opts = {}, onProgress = () => {}) {
   for (let i = 0; i < files.length; i++) {
     const img = await decodeImage(files[i]);
     const canvas = drawToCanvas(img, { maxDim: opts.maxDim || 2000, background: '#ffffff' });
+    img.close?.();
     const jpg = await encodeCanvas(canvas, 'jpg', { quality: 90 });
     images.push({
       kind: 'jpeg', data: new Uint8Array(await jpg.arrayBuffer()),
@@ -277,17 +295,25 @@ export async function imagesToOnePdf(files, opts = {}, onProgress = () => {}) {
 }
 
 // ---------------------------------------------------------------- audio
-let lamePromise = null;
+const scriptPromises = new Map();
 function loadScript(relPath, globalName) {
   if (window[globalName]) return Promise.resolve(window[globalName]);
-  const url = new URL(relPath, import.meta.url).href;
-  return new Promise((resolve, reject) => {
-    const s = document.createElement('script');
-    s.src = url;
-    s.onload = () => resolve(window[globalName]);
-    s.onerror = () => reject(new Error(`Failed to load ${relPath}`));
-    document.head.appendChild(s);
-  });
+  if (!scriptPromises.has(relPath)) {
+    const url = new URL(relPath, import.meta.url).href;
+    const promise = new Promise((resolve, reject) => {
+      const s = document.createElement('script');
+      s.src = url;
+      s.onload = () => (window[globalName]
+        ? resolve(window[globalName])
+        : reject(new Error(`Loaded ${relPath} but ${globalName} is missing`)));
+      s.onerror = () => reject(new Error(`Failed to load ${relPath}`));
+      document.head.appendChild(s);
+    });
+    // a transient failure must not poison every later attempt
+    promise.catch(() => scriptPromises.delete(relPath));
+    scriptPromises.set(relPath, promise);
+  }
+  return scriptPromises.get(relPath);
 }
 
 async function decodeAudio(file) {
@@ -297,12 +323,15 @@ async function decodeAudio(file) {
   } catch {
     throw new Error(`This browser can't decode .${C.extOf(file.name)} audio — MP3/WAV/OGG/FLAC/M4A work in Chrome/Edge`);
   } finally {
-    ctx.close();
+    ctx.close().catch(() => {});
   }
 }
 
 async function processAudio(buffer, opts) {
   const start = Math.max(0, opts.trimStart || 0);
+  if (opts.trimEnd && opts.trimEnd <= start) {
+    throw new Error('Trim end must be after trim start');
+  }
   const end = opts.trimEnd > start ? Math.min(buffer.duration, opts.trimEnd) : buffer.duration;
   const duration = Math.max(0.01, end - start);
   const sampleRate = opts.sampleRate || buffer.sampleRate;
@@ -341,8 +370,7 @@ const toInt16 = (floats) => {
 };
 
 async function encodeMp3(buffer, kbps, onProgress) {
-  lamePromise ??= loadScript('../vendor/lame.min.js', 'lamejs');
-  const lamejs = await lamePromise;
+  const lamejs = await loadScript('../vendor/lame.min.js', 'lamejs');
   const channels = buffer.numberOfChannels;
   const encoder = new lamejs.Mp3Encoder(channels, buffer.sampleRate, kbps);
   const left = toInt16(buffer.getChannelData(0));
@@ -381,17 +409,30 @@ async function encodeOpus(buffer, target, kbps, onProgress) {
   });
   const chunks = [];
   recorder.ondataavailable = (e) => e.data.size && chunks.push(e.data);
-  const done = new Promise((resolve) => { recorder.onstop = resolve; });
   const started = performance.now();
   const tick = setInterval(() =>
     onProgress(Math.min(0.98, (performance.now() - started) / 1000 / buffer.duration),
       'Encoding (real-time)'), 250);
-  recorder.start(250);
-  src.start();
-  src.onended = () => setTimeout(() => recorder.stop(), 150);
-  await done;
-  clearInterval(tick);
-  ctx.close();
+  try {
+    await ctx.resume(); // may start suspended under autoplay policy
+    const done = new Promise((resolve, reject) => {
+      recorder.onstop = resolve;
+      recorder.onerror = (e) => reject(new Error(`Recorder failed: ${e.error?.message || 'unknown'}`));
+      setTimeout(() => reject(new Error('Opus encoding timed out')),
+        buffer.duration * 1000 + 15000);
+    });
+    recorder.start(250);
+    src.start();
+    src.onended = () => setTimeout(() => {
+      if (recorder.state !== 'inactive') recorder.stop();
+    }, 150);
+    await done;
+  } finally {
+    clearInterval(tick);
+    if (recorder.state !== 'inactive') { try { recorder.stop(); } catch { /* already stopped */ } }
+    for (const t of dest.stream.getTracks()) t.stop();
+    ctx.close().catch(() => {});
+  }
   const ext = mimeType.includes('ogg') ? 'ogg' : 'webm';
   return { blob: new Blob(chunks, { type: mimeType }), ext };
 }
@@ -462,9 +503,11 @@ async function convertVideo(file, target, opts, onProgress) {
     if (target === 'jpg' || target === 'png') {
       await seekVideo(video, Math.min(1, video.duration * 0.1));
       const canvas = document.createElement('canvas');
-      canvas.width = video.videoWidth;
-      canvas.height = video.videoHeight;
-      canvas.getContext('2d').drawImage(video, 0, 0);
+      const scale = opts.maxDim && Math.max(video.videoWidth, video.videoHeight) > opts.maxDim
+        ? opts.maxDim / Math.max(video.videoWidth, video.videoHeight) : 1;
+      canvas.width = Math.round(video.videoWidth * scale);
+      canvas.height = Math.round(video.videoHeight * scale);
+      canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
       const blob = await encodeCanvas(canvas, target, opts);
       return [{ name: `${base}-thumb.${target}`, blob }];
     }
@@ -477,6 +520,9 @@ async function convertVideo(file, target, opts, onProgress) {
         : Math.min(video.duration, start + 15);
       const count = Math.max(2, Math.floor((end - start) * fps));
       if (count > 600) throw new Error('GIF too long — trim it or lower FPS (max 600 frames)');
+      if (count * width * height > 90_000_000) {
+        throw new Error('GIF too large for memory — lower width/FPS or trim it');
+      }
       const canvas = document.createElement('canvas');
       canvas.width = width; canvas.height = height;
       const ctx = canvas.getContext('2d', { willReadFrequently: true });
@@ -497,6 +543,9 @@ async function convertVideo(file, target, opts, onProgress) {
     }
     throw new Error(`Unsupported video target ${target}`);
   } finally {
+    video.pause();
+    video.removeAttribute('src');
+    video.load();
     URL.revokeObjectURL(url);
   }
 }
@@ -525,7 +574,9 @@ async function transcodeVideo(video, target, opts, base, onProgress) {
     const srcNode = audioCtx.createMediaElementSource(video);
     const dest = audioCtx.createMediaStreamDestination();
     srcNode.connect(dest);
-    srcNode.connect(audioCtx.destination);
+    const mute = audioCtx.createGain();
+    mute.gain.value = 0; // capture audio without playing it out loud
+    srcNode.connect(mute).connect(audioCtx.destination);
     for (const track of dest.stream.getAudioTracks()) stream.addTrack(track);
   } catch { /* silent video */ }
   const recorder = new MediaRecorder(stream, {
@@ -535,12 +586,15 @@ async function transcodeVideo(video, target, opts, base, onProgress) {
   });
   const chunks = [];
   recorder.ondataavailable = (e) => e.data.size && chunks.push(e.data);
-  const done = new Promise((resolve) => { recorder.onstop = resolve; });
+  const done = new Promise((resolve, reject) => {
+    recorder.onstop = resolve;
+    recorder.onerror = (e) => reject(new Error(`Recorder failed: ${e.error?.message || 'unknown'}`));
+  });
   const start = Math.max(0, opts.trimStart || 0);
   const end = opts.trimEnd > start ? Math.min(video.duration, opts.trimEnd) : video.duration;
   await seekVideo(video, start);
   video.muted = false;
-  video.volume = 0.0; // routed through AudioContext; keep speakers silent-ish
+  video.volume = 1.0; // element volume would attenuate the captured track
   let raf;
   const draw = () => {
     ctx.drawImage(video, 0, 0, w, h);
@@ -549,33 +603,41 @@ async function transcodeVideo(video, target, opts, base, onProgress) {
     if (!video.ended && video.currentTime < end) raf = requestAnimationFrame(draw);
     else { cancelAnimationFrame(raf); if (recorder.state !== 'inactive') recorder.stop(); }
   };
-  recorder.start(500);
-  await video.play();
-  draw();
-  await done;
-  video.pause();
-  audioCtx?.close();
+  try {
+    recorder.start(500);
+    await audioCtx?.resume().catch(() => {});
+    await video.play();
+    draw();
+    await done;
+  } finally {
+    cancelAnimationFrame(raf);
+    if (recorder.state !== 'inactive') { try { recorder.stop(); } catch { /* stopped */ } }
+    for (const t of stream.getTracks()) t.stop();
+    video.pause();
+    audioCtx?.close().catch(() => {});
+  }
   const ext = mimeType.includes('mp4') ? 'mp4' : 'webm';
   return [{ name: `${base}.${ext}`, blob: new Blob(chunks, { type: mimeType }) }];
 }
 
 // ---------------------------------------------------------------- PDF
 let pdfjsPromise = null;
-async function loadPdfJs() {
+function loadPdfJs() {
   pdfjsPromise ??= (async () => {
     const pdfjs = await import('../vendor/pdfjs/pdf.min.mjs');
     pdfjs.GlobalWorkerOptions.workerSrc =
       new URL('../vendor/pdfjs/pdf.worker.min.mjs', import.meta.url).href;
     return pdfjs;
   })();
+  pdfjsPromise.catch(() => { pdfjsPromise = null; });
   return pdfjsPromise;
 }
-let pdfLibPromise = null;
-const loadPdfLib = () => (pdfLibPromise ??= loadScript('../vendor/pdf-lib.min.js', 'PDFLib'));
+const loadPdfLib = () => loadScript('../vendor/pdf-lib.min.js', 'PDFLib');
 
 async function pdfTextPages(file, opts, onProgress) {
   const pdfjs = await loadPdfJs();
   const doc = await pdfjs.getDocument({ data: await file.arrayBuffer() }).promise;
+  try {
   const indices = C.parsePageRange(opts.pdfPages, doc.numPages);
   const pages = [];
   for (let i = 0; i < indices.length; i++) {
@@ -594,10 +656,13 @@ async function pdfTextPages(file, opts, onProgress) {
         font: it.fontName || '',
       })),
     });
+    page.cleanup();
     onProgress(0.2 + 0.75 * ((i + 1) / indices.length), `Page ${i + 1}/${indices.length}`);
   }
-  await doc.destroy();
   return pages;
+  } finally {
+    await doc.destroy().catch(() => {});
+  }
 }
 
 async function convertPdf(file, target, opts, onProgress) {
@@ -615,6 +680,7 @@ async function convertPdf(file, target, opts, onProgress) {
   if (target === 'png' || target === 'jpg') {
     const pdfjs = await loadPdfJs();
     const doc = await pdfjs.getDocument({ data: await file.arrayBuffer() }).promise;
+    try {
     const indices = C.parsePageRange(opts.pdfPages, doc.numPages);
     const scale = opts.pdfScale || 2;
     const outputs = [];
@@ -633,14 +699,18 @@ async function convertPdf(file, target, opts, onProgress) {
         name: `${base}-p${indices[i] + 1}.${target}`,
         blob,
       });
+      page.cleanup();
+      canvas.width = 0; canvas.height = 0; // release backing store
       onProgress((i + 1) / indices.length, `Rendering page ${i + 1}/${indices.length}`);
     }
-    await doc.destroy();
     if (outputs.length === 1) return outputs;
     const zip = await C.zipCreate(await Promise.all(outputs.map(async (o) => ({
       name: o.name, data: new Uint8Array(await o.blob.arrayBuffer()), compress: false,
     }))));
     return result(`${base}-pages.zip`, zip, 'zip');
+    } finally {
+      await doc.destroy().catch(() => {});
+    }
   }
   if (target === 'pdf-split') {
     const { PDFDocument } = await loadPdfLib();
@@ -689,6 +759,7 @@ async function docToMarkdown(file) {
   switch (ext) {
     case 'docx': return C.docxToMarkdown(buf);
     case 'pptx': return C.pptxToMarkdown(buf);
+    case 'odt': return C.odtToMarkdown(buf);
     case 'epub': return C.epubToMarkdown(buf);
     case 'html': case 'htm': return C.htmlToMd(C.toText(buf));
     case 'rtf': return C.rtfToText(C.toText(buf));

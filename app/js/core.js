@@ -15,7 +15,7 @@ export const extOf = (name = '') => {
   return m ? m[1].toLowerCase() : '';
 };
 export const baseName = (name = 'file') =>
-  name.replace(/\.[^.]+$/, '').replace(/[\\/:*?"<>|]/g, '_') || 'file';
+  name.replace(/\.[^.]+$/, '').replace(/[\\/:*?"<>|]/g, '_').replace(/^\.+$/, '') || 'file';
 
 export const MIME = {
   jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp',
@@ -67,6 +67,7 @@ const zlibBytes = (b) => streamThrough(b, new CompressionStream('deflate'));
 
 /** entries: [{name, data:Uint8Array, compress?:boolean}] -> Uint8Array (zip) */
 export async function zipCreate(entries) {
+  if (entries.length > 65535) throw new Error('Too many files for one ZIP (max 65,535)');
   const chunks = [];
   const central = [];
   let offset = 0;
@@ -76,6 +77,7 @@ export async function zipCreate(entries) {
   for (const e of entries) {
     const nameBytes = enc.encode(e.name.replace(/\\/g, '/'));
     const data = toBytes(e.data);
+    if (data.length > 0xffffffff) throw new Error(`"${e.name}" is over 4 GB — too large for this ZIP writer`);
     let stored = data;
     let method = 0;
     if (e.compress !== false && data.length > 64 && typeof CompressionStream !== 'undefined') {
@@ -128,37 +130,54 @@ export async function zipCreate(entries) {
   return out;
 }
 
-/** -> [{name, data:Uint8Array}] (directories skipped) */
-export async function zipRead(input) {
+/** -> [{name, data:Uint8Array}] (directories skipped). CRC + sizes verified,
+ *  decompressed total capped so a zip bomb can't exhaust memory. */
+export async function zipRead(input, { maxTotalBytes = 512 * 1024 * 1024, maxEntries = 10000 } = {}) {
   const buf = toBytes(input);
   const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+  const bad = (why) => new Error(`Corrupt ZIP: ${why}`);
   let eocd = -1;
   for (let i = buf.length - 22; i >= Math.max(0, buf.length - 22 - 65536); i--) {
     if (view.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
   }
   if (eocd < 0) throw new Error('Not a ZIP file');
   const count = view.getUint16(eocd + 10, true);
+  if (count > maxEntries) throw bad(`too many entries (${count})`);
   let p = view.getUint32(eocd + 16, true);
   const out = [];
+  let total = 0;
   for (let n = 0; n < count; n++) {
-    if (view.getUint32(p, true) !== 0x02014b50) break;
+    if (p + 46 > buf.length || view.getUint32(p, true) !== 0x02014b50) throw bad('bad central directory');
     const method = view.getUint16(p + 10, true);
+    const crc = view.getUint32(p + 16, true);
     const compSize = view.getUint32(p + 20, true);
+    const rawSize = view.getUint32(p + 24, true);
     const nameLen = view.getUint16(p + 28, true);
     const extraLen = view.getUint16(p + 30, true);
     const commentLen = view.getUint16(p + 32, true);
     const localOff = view.getUint32(p + 42, true);
+    if (p + 46 + nameLen > buf.length) throw bad('truncated entry name');
     const name = dec.decode(buf.subarray(p + 46, p + 46 + nameLen));
     p += 46 + nameLen + extraLen + commentLen;
     if (name.endsWith('/')) continue;
+    total += rawSize;
+    if (total > maxTotalBytes) {
+      throw new Error(`ZIP expands to over ${Math.round(maxTotalBytes / 1048576)} MB — refusing (possible zip bomb)`);
+    }
+    if (localOff + 30 > buf.length || view.getUint32(localOff, true) !== 0x04034b50) {
+      throw bad(`bad local header for ${name}`);
+    }
     const lNameLen = view.getUint16(localOff + 26, true);
     const lExtraLen = view.getUint16(localOff + 28, true);
     const dataStart = localOff + 30 + lNameLen + lExtraLen;
+    if (dataStart + compSize > buf.length) throw bad(`truncated data for ${name}`);
     const comp = buf.subarray(dataStart, dataStart + compSize);
     let data;
     if (method === 0) data = new Uint8Array(comp);
     else if (method === 8) data = await inflateRaw(comp);
     else throw new Error(`Unsupported ZIP compression method ${method} (${name})`);
+    if (data.length !== rawSize) throw bad(`size mismatch for ${name}`);
+    if (crc32(data) !== crc) throw bad(`CRC mismatch for ${name} — file is damaged`);
     out.push({ name, data });
   }
   return out;
@@ -181,7 +200,7 @@ export function csvParse(text) {
       if (c === '"') {
         if (s[i + 1] === '"') { field += '"'; i++; } else inQ = false;
       } else field += c;
-    } else if (c === '"') inQ = true;
+    } else if (c === '"' && field === '') inQ = true;
     else if (c === delim) {
       row.push(field); field = '';
     } else if (c === '\n' || c === '\r') {
@@ -203,7 +222,7 @@ export function csvStringify(rows) {
 }
 const coerce = (v) => {
   if (v === '') return '';
-  if (/^-?\d+$/.test(v)) return parseInt(v, 10);
+  if (/^-?(0|[1-9]\d*)$/.test(v) && v.replace('-', '').length <= 15) return parseInt(v, 10);
   if (/^-?\d*\.\d+([eE][-+]?\d+)?$/.test(v)) return parseFloat(v);
   if (v === 'true') return true;
   if (v === 'false') return false;
@@ -255,12 +274,18 @@ const htmlUnescape = (s) => String(s)
   .replace(/&#x([0-9a-f]+);/gi, (_, n) => String.fromCodePoint(parseInt(n, 16)))
   .replace(/&amp;/g, '&');
 
+const safeUrl = (u) => {
+  const t = String(u).trim();
+  if (/^(https?:|mailto:|#|\/|\.\/|\.\.\/)/i.test(t)) return t;
+  if (/^[a-z][a-z0-9+.-]*:/i.test(t)) return '#'; // javascript:, data:, vbscript: …
+  return t; // relative path
+};
 function inlineMd(s) {
   const codes = [];
   s = s.replace(/`([^`]+)`/g, (_, c) => `\u0000${codes.push(`<code>${htmlEscape(c)}</code>`) - 1}\u0000`);
   s = htmlEscape(s);
-  s = s.replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, '<img alt="$1" src="$2">');
-  s = s.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, '<a href="$2">$1</a>');
+  s = s.replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (_, alt, src) => `<img alt="${alt}" src="${safeUrl(src)}">`);
+  s = s.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, text, href) => `<a href="${safeUrl(href)}">${text}</a>`);
   s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
   s = s.replace(/__([^_]+)__/g, '<strong>$1</strong>');
   s = s.replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<em>$2</em>');
@@ -337,9 +362,9 @@ export function htmlToMd(html) {
     `\n\n\u0001${pres.push('```\n' + htmlUnescape(c.replace(/<[^>]+>/g, '')).trim() + '\n```') - 1}\u0001\n\n`);
   s = s.replace(/<h([1-6])[^>]*>([\s\S]*?)<\/h\1>/gi,
     (_, n, c) => `\n\n${'#'.repeat(+n)} ${stripTags(c).trim()}\n\n`);
-  s = s.replace(/<img[^>]*src=["']([^"']+)["'][^>]*>/gi, (_, src) => `![](${src})`);
+  s = s.replace(/<img[^>]*src=["']([^"']+)["'][^>]*>/gi, (_, src) => `![](${safeUrl(src)})`);
   s = s.replace(/<a[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi,
-    (_, href, c) => `[${stripTags(c).trim() || href}](${href})`);
+    (_, href, c) => `[${stripTags(c).trim() || href}](${safeUrl(href)})`);
   s = s.replace(/<(strong|b)[^>]*>([\s\S]*?)<\/\1>/gi, (_, __, c) => `**${stripTags(c).trim()}**`);
   s = s.replace(/<(em|i)[^>]*>([\s\S]*?)<\/\1>/gi, (_, __, c) => `*${stripTags(c).trim()}*`);
   s = s.replace(/<code[^>]*>([\s\S]*?)<\/code>/gi, (_, c) => `\`${stripTags(c)}\``);
@@ -357,8 +382,11 @@ export function htmlToMd(html) {
   s = stripTags(s);
   s = htmlUnescape(s);
   s = s.replace(/\u0001(\d+)\u0001/g, (_, i) => pres[+i]);
-  // add a separator row after the first table row of each table block
-  s = s.replace(/(^\|.*\|$)\n(?=\|)/m, '$1\n| --- |\n');
+  // add a separator row after the first row of each table block
+  s = s.replace(/(^\|.*\|$)(\n\|)/gm, (m, row, nl) => {
+    const cols = row.split('|').length - 2;
+    return `${row}\n| ${Array(Math.max(1, cols)).fill('---').join(' | ')} |${nl}`;
+  });
   return s.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim() + '\n';
 }
 function stripTags(s) {
@@ -470,12 +498,13 @@ export function parsePageRange(spec, total) {
   const set = new Set();
   for (const part of String(spec).split(',')) {
     const m = /^\s*(\d+)\s*(?:-\s*(\d+)\s*)?$/.exec(part);
-    if (!m) continue;
+    if (!m) throw new Error(`Invalid page range "${spec}" — use e.g. 1-3,5`);
     const a = +m[1], b = m[2] ? +m[2] : a;
-    for (let p = Math.min(a, b); p <= Math.max(a, b); p++) {
-      if (p >= 1 && p <= total) set.add(p - 1);
+    for (let pg = Math.min(a, b); pg <= Math.max(a, b); pg++) {
+      if (pg >= 1 && pg <= total) set.add(pg - 1);
     }
   }
+  if (!set.size) throw new Error(`Page range "${spec}" selects no pages (document has ${total})`);
   return [...set].sort((a, b) => a - b);
 }
 
@@ -488,6 +517,7 @@ const winAnsi = (s) => [...String(s)].map((ch) => {
   return { '–': '-', '—': '-', '‘': "'", '’': "'", '“': '"', '”': '"', '…': '...', '•': '-' }[ch] || '?';
 }).join('');
 
+const latin1Bytes = (s) => Uint8Array.from(String(s), (ch) => Math.min(255, ch.codePointAt(0)));
 function buildPdf(objects) {
   // objects: array of strings/Uint8Array, 1-based; returns Uint8Array
   const chunks = [enc.encode('%PDF-1.4\n')];
@@ -574,7 +604,7 @@ export function textToPdf(text, { markdown = true } = {}) {
     objects[pageIds[i] - 1] =
       `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${W} ${H}] ` +
       `/Resources << /Font << /F1 3 0 R /F2 ${boldId} 0 R >> >> /Contents ${contentId} 0 R >>`;
-    objects[contentId - 1] = streamObj('', enc.encode(cmds.join('\n')));
+    objects[contentId - 1] = streamObj('', latin1Bytes(cmds.join('\n')));
   });
   objects[boldId - 1] = '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>';
   return buildPdf(objects);
@@ -620,6 +650,7 @@ export async function imagesToPdf(images) {
 // ---------------------------------------------------------------- audio / image encoders
 /** channels: Float32Array[] -> 16-bit PCM WAV bytes */
 export function wavEncode(channels, sampleRate) {
+  if (!channels?.length || !channels[0]?.length) throw new Error('No audio data to encode');
   const nCh = channels.length;
   const len = channels[0].length;
   const buf = new ArrayBuffer(44 + len * nCh * 2);
@@ -685,6 +716,7 @@ export function icoEncode(pngBytes, size) {
 
 /** frames: [{rgba,w,h,delayCs}] -> animated GIF (fixed 256-colour palette) */
 export function gifEncode(frames) {
+  if (!frames?.length) throw new Error('No frames to encode as GIF');
   const { w, h } = frames[0];
   const palette = new Uint8Array(256 * 3);
   for (let i = 0; i < 256; i++) {
@@ -940,13 +972,15 @@ export async function xlsxToSheets(input) {
   };
   const sheets = [];
   for (const def of sheetDefs) {
-    const path = def.target?.startsWith('xl/') ? def.target : `xl/${def.target?.replace(/^\//, '')}`;
+    const clean = def.target?.replace(/^\//, '');
+    const path = clean?.startsWith('xl/') ? clean : `xl/${clean}`;
     const xml = files.get(path) || files.get(def.target);
     if (!xml) continue;
     const rows = [];
-    for (const rowM of toText(xml).matchAll(/<row[^>]*>([\s\S]*?)<\/row>/g)) {
+    for (const rowM of toText(xml).matchAll(/<row([^>]*)>([\s\S]*?)<\/row>|<row([^>]*)\/>/g)) {
+      const rowNum = +(/r="(\d+)"/.exec(rowM[1] || rowM[3] || '')?.[1] || rows.length + 1);
       const cells = [];
-      for (const c of rowM[1].matchAll(/<c\s+([^>]*)>([\s\S]*?)<\/c>|<c\s+([^>]*)\/>/g)) {
+      for (const c of (rowM[2] || '').matchAll(/<c\s+([^>]*)>([\s\S]*?)<\/c>|<c\s+([^>]*)\/>/g)) {
         const attrs = c[1] || c[3] || '';
         const inner = c[2] || '';
         const ref = /r="([A-Z]+\d+)"/.exec(attrs)?.[1] || '';
@@ -958,12 +992,28 @@ export async function xlsxToSheets(input) {
         else value = /<v>([^<]*)<\/v>/.exec(inner)?.[1] ?? '';
         cells[colIndex(ref)] = htmlUnescape(String(value));
       }
-      rows.push(Array.from({ length: cells.length }, (_, i) => cells[i] ?? ''));
+      while (rows.length < rowNum - 1) rows.push([]);
+      rows[rowNum - 1] = Array.from({ length: cells.length }, (_, i) => cells[i] ?? '');
     }
+    for (let i = 0; i < rows.length; i++) rows[i] ??= [];
     sheets.push({ name: def.name, rows });
   }
   if (!sheets.length) throw new Error('No sheets found — not a valid .xlsx?');
   return sheets;
+}
+
+export async function odtToMarkdown(input) {
+  const files = await zipMap(input);
+  const xml = files.get('content.xml');
+  if (!xml) throw new Error('Not an .odt file');
+  const out = [];
+  for (const m of toText(xml).matchAll(/<text:(h|p)[^>]*>([\s\S]*?)<\/text:\1>/g)) {
+    const text = htmlUnescape(m[2].replace(/<text:s[^>]*\/>/g, ' ').replace(/<[^>]+>/g, '')).trim();
+    if (!text) continue;
+    out.push(m[1] === 'h' ? `## ${text}` : text);
+  }
+  if (!out.length) throw new Error('No text found in this .odt');
+  return out.join('\n\n') + '\n';
 }
 
 export async function pptxToMarkdown(input) {

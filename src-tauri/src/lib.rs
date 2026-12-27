@@ -1,29 +1,94 @@
+use std::io::Write;
+use tauri::ipc::{InvokeBody, Request};
 use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_fs::{FsExt, OpenOptions};
+
+fn percent_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
+                if let Ok(b) = u8::from_str_radix(hex, 16) {
+                    out.push(b);
+                    i += 3;
+                    continue;
+                }
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Keep only a plain file name: no directories, no traversal, no control chars.
+fn sanitize_name(raw: &str) -> String {
+    let base = raw.rsplit(['/', '\\']).next().unwrap_or("");
+    let cleaned: String = base
+        .chars()
+        .filter(|c| !c.is_control() && !matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*'))
+        .collect();
+    let cleaned = cleaned.trim().trim_matches('.').trim().to_string();
+    if cleaned.is_empty() {
+        "swap-lite-output".to_string()
+    } else {
+        cleaned
+    }
+}
 
 /// Save converted bytes through the native save dialog.
 /// (Blob downloads don't work inside Android/Windows WebViews, so the
 /// frontend calls this command when running under Tauri.)
+/// Bytes arrive as a raw IPC body — no JSON number-array blow-up —
+/// and the suggested file name in the `x-file-name` header.
+/// Writing goes through tauri-plugin-fs so Android `content://` URIs
+/// from the save dialog work, not just plain filesystem paths.
 #[tauri::command]
-fn save_file(app: tauri::AppHandle, name: String, data: Vec<u8>) -> Result<String, String> {
-    let picked = app
-        .dialog()
-        .file()
-        .set_file_name(&name)
-        .blocking_save_file();
-    match picked {
-        Some(path) => {
-            let path = path.into_path().map_err(|e| e.to_string())?;
-            std::fs::write(&path, &data).map_err(|e| e.to_string())?;
-            Ok(path.display().to_string())
+async fn save_file(app: tauri::AppHandle, request: Request<'_>) -> Result<String, String> {
+    let data: Vec<u8> = match request.body() {
+        InvokeBody::Raw(bytes) => bytes.clone(),
+        _ => return Err("Expected raw bytes".to_string()),
+    };
+    let raw_name = request
+        .headers()
+        .get("x-file-name")
+        .and_then(|v| v.to_str().ok())
+        .map(percent_decode)
+        .unwrap_or_default();
+    let name = sanitize_name(&raw_name);
+
+    tauri::async_runtime::spawn_blocking(move || {
+        let picked = app
+            .dialog()
+            .file()
+            .set_file_name(&name)
+            .blocking_save_file();
+        match picked {
+            Some(path) => {
+                let mut opts = OpenOptions::new();
+                opts.write(true).create(true).truncate(true);
+                let mut file = app
+                    .fs()
+                    .open(path.clone(), opts)
+                    .map_err(|e| e.to_string())?;
+                file.write_all(&data).map_err(|e| e.to_string())?;
+                file.flush().map_err(|e| e.to_string())?;
+                Ok(format!("{path:?}"))
+            }
+            None => Err("Save cancelled".to_string()),
         }
-        None => Err("Save cancelled".to_string()),
-    }
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_fs::init())
         .invoke_handler(tauri::generate_handler![save_file])
         .run(tauri::generate_context!())
         .expect("error while running SwapLite");

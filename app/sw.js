@@ -1,6 +1,7 @@
 // SwapLite service worker: app shell cached up-front (tiny),
 // heavy converter libraries cached lazily on first use. Fully offline after that.
-const VERSION = 'swaplite-v1';
+// Bump VERSION on every release so old caches are purged on activate.
+const VERSION = 'swaplite-v2';
 const SHELL = [
   '.', 'index.html', 'styles.css', 'manifest.webmanifest',
   'js/main.js', 'js/core.js', 'js/converters.js',
@@ -24,18 +25,24 @@ self.addEventListener('activate', (e) => {
 });
 
 self.addEventListener('fetch', (e) => {
-  if (e.request.method !== 'GET') return;
-  e.respondWith(
-    caches.match(e.request).then((hit) => {
-      const network = fetch(e.request).then((res) => {
-        if (res.ok && new URL(e.request.url).origin === location.origin) {
-          const copy = res.clone();
-          caches.open(VERSION).then((cache) => cache.put(e.request, copy));
-        }
-        return res;
-      }).catch(() => hit);
-      // shell: cache-first for instant open; vendor libs: cache-first too
-      return hit || network;
-    })
-  );
+  if (e.request.method !== 'GET' || e.request.headers.has('range')) return;
+  const url = new URL(e.request.url);
+  if (url.origin !== location.origin) return;
+  const network = fetch(e.request).then(async (res) => {
+    if (res.status === 200) {
+      const cache = await caches.open(VERSION);
+      await cache.put(e.request, res.clone());
+    }
+    return res;
+  });
+  if (e.request.mode === 'navigate') {
+    // network-first for the page itself: never serve a stale shell online
+    e.respondWith(network.catch(async () =>
+      (await caches.match(e.request)) || caches.match('index.html')));
+    return;
+  }
+  // assets: stale-while-revalidate, but keep the SW alive until the
+  // cache update actually lands
+  e.waitUntil(network.catch(() => {}));
+  e.respondWith(caches.match(e.request).then((hit) => hit || network));
 });

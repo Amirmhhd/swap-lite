@@ -1,1 +1,16 @@
-{"description":"Tiny, fast, offline file converter for Windows and Android — PDF to Markdown, shrink photos, image/audio/video/document swaps.","devDependencies":{"@tauri-apps/cli":"^2.0.0"},"name":"swap-lite","private":true,"scripts":{"icons":"python3 tools/make_icons.py","serve":"npx --yes serve app -l 5173","tauri":"tauri","test":"node --test test/*.test.mjs"},"type":"module","version":"1.0.0"}
+{
+  "description": "Tiny, fast, offline file converter for Windows and Android \u2014 PDF to Markdown, shrink photos, image/audio/video/document swaps.",
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.0.0"
+  },
+  "name": "swap-lite",
+  "private": true,
+  "scripts": {
+    "icons": "python3 tools/make_icons.py",
+    "serve": "npx --yes serve app -l 5173",
+    "tauri": "tauri",
+    "test": "node --test test/*.test.mjs"
+  },
+  "type": "module",
+  "version": "0.1.1"
+}

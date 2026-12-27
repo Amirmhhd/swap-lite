@@ -13,7 +13,8 @@ let nextId = 1;
 let busy = false;
 
 // theme
-const savedTheme = localStorage.getItem('swaplite-theme');
+let savedTheme = null;
+try { savedTheme = localStorage.getItem('swaplite-theme'); } catch { /* storage unavailable */ }
 if (savedTheme) document.documentElement.dataset.theme = savedTheme;
 else if (matchMedia('(prefers-color-scheme: light)').matches) {
   document.documentElement.dataset.theme = 'light';
@@ -21,7 +22,7 @@ else if (matchMedia('(prefers-color-scheme: light)').matches) {
 $('themeBtn').onclick = () => {
   const next = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light';
   document.documentElement.dataset.theme = next;
-  localStorage.setItem('swaplite-theme', next);
+  try { localStorage.setItem('swaplite-theme', next); } catch { /* ignore */ }
 };
 
 // install prompt (Windows Edge/Chrome + Android Chrome)
@@ -34,7 +35,7 @@ addEventListener('beforeinstallprompt', (e) => {
 $('installBtn').onclick = async () => {
   if (!installPrompt) return;
   installPrompt.prompt();
-  await installPrompt.userChoice;
+  await installPrompt.userChoice.catch(() => {});
   installPrompt = null;
   $('installBtn').hidden = true;
 };
@@ -46,9 +47,11 @@ if ('serviceWorker' in navigator && !window.__TAURI__) {
 // PWA file handler: open files with installed SwapLite on Windows
 if ('launchQueue' in window) {
   launchQueue.setConsumer(async (params) => {
-    const files = [];
-    for (const handle of params.files || []) files.push(await handle.getFile());
-    if (files.length) addFiles(files);
+    try {
+      const files = [];
+      for (const handle of params.files || []) files.push(await handle.getFile());
+      if (files.length) addFiles(files);
+    } catch { /* unreadable handle */ }
   });
 }
 
@@ -157,9 +160,10 @@ function render() {
         <label class="sr" aria-label="Convert to">
           <select data-target="${item.id}" ${item.status === 'working' ? 'disabled' : ''}>${options}</select>
         </label>
-        <button class="btn ghost remove" data-remove="${item.id}" aria-label="Remove">✕</button>
+        <button class="btn ghost remove" data-remove="${item.id}" aria-label="Remove"
+          ${item.status === 'working' || busy ? 'disabled' : ''}>✕</button>
       </div>
-      ${item.status === 'working' ? `<div class="progress"><div style="width:${Math.round(item.progress * 100)}%"></div></div>` : ''}
+      ${item.status === 'working' ? `<div class="progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(item.progress * 100)}"><div style="width:${Math.round(item.progress * 100)}%"></div></div>` : ''}
       ${status}${outputs}
     </li>`;
   }).join('');
@@ -185,6 +189,7 @@ $('queue').addEventListener('click', async (e) => {
 
 async function runItem(item, opts) {
   item.status = 'working'; item.error = null; item.outputs = null; item.progress = 0;
+  item.optsKey = JSON.stringify(opts);
   render();
   try {
     item.outputs = await convertFile(item.file, item.target, opts, (frac, label) => {
@@ -213,14 +218,18 @@ $('convertBtn').onclick = async () => {
   $('convertBtn').disabled = true;
   $('convertBtn').textContent = 'Converting…';
   const opts = readOpts();
-  for (const item of items) {
-    if (item.status === 'done' && item.outputs) continue;
-    await runItem(item, opts);
+  const optsKey = JSON.stringify(opts);
+  try {
+    for (const item of [...items]) {
+      if (item.status === 'done' && item.outputs && item.optsKey === optsKey) continue;
+      await runItem(item, opts);
+    }
+  } finally {
+    busy = false;
+    $('convertBtn').disabled = false;
+    $('convertBtn').textContent = 'Convert';
+    render();
   }
-  busy = false;
-  $('convertBtn').disabled = false;
-  $('convertBtn').textContent = 'Convert';
-  render();
 };
 
 async function runBatchAction(label, fn) {
@@ -233,8 +242,10 @@ async function runBatchAction(label, fn) {
     $('summary').textContent = `✓ ${outputs.map((o) => `${o.name} · ${C.fmtBytes(o.blob.size)}`).join(', ')}`;
   } catch (err) {
     $('summary').textContent = `⚠️ ${err?.message || err}`;
+  } finally {
+    busy = false;
+    render();
   }
-  busy = false;
 }
 $('mergePdfBtn').onclick = () => runBatchAction('Merging PDFs…',
   (opts) => mergePdfs(items.filter((i) => i.cat === 'pdf').map((i) => i.file)));
@@ -257,31 +268,26 @@ $('clearBtn').onclick = () => { if (!busy) { items = []; render(); } };
 const drop = $('drop');
 const fileInput = $('fileInput');
 drop.onclick = () => fileInput.click();
-drop.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') fileInput.click(); };
+drop.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); fileInput.click(); } };
 fileInput.onchange = () => { addFiles(fileInput.files); fileInput.value = ''; };
 document.querySelectorAll('.feature[data-accept]').forEach((card) => {
   card.onclick = () => {
     fileInput.accept = card.dataset.accept;
     fileInput.click();
-    setTimeout(() => { fileInput.accept = ''; }, 500);
+    addEventListener('focus', () => { fileInput.accept = ''; }, { once: true });
   };
 });
-let dragDepth = 0;
-addEventListener('dragenter', (e) => {
-  e.preventDefault();
-  if (++dragDepth === 1) $('dragOverlay').hidden = false;
-});
-addEventListener('dragleave', () => {
-  if (--dragDepth <= 0) { dragDepth = 0; $('dragOverlay').hidden = true; }
-});
-addEventListener('dragover', (e) => e.preventDefault());
+// No drag overlay screen: dropping anywhere just adds the files,
+// the drop zone itself highlights while dragging over it.
+addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('over'); });
+addEventListener('dragleave', (e) => { if (!e.relatedTarget) drop.classList.remove('over'); });
 addEventListener('drop', (e) => {
   e.preventDefault();
-  dragDepth = 0;
-  $('dragOverlay').hidden = true;
+  drop.classList.remove('over');
   if (e.dataTransfer?.files?.length) addFiles(e.dataTransfer.files);
 });
 addEventListener('paste', (e) => {
+  if (e.target?.closest?.('input, textarea, select, [contenteditable]')) return;
   const files = [...(e.clipboardData?.files || [])];
   if (files.length) addFiles(files);
 });
@@ -325,8 +331,8 @@ async function runTextOp(op, input) {
     default: return input;
   }
 }
-$('textCopy').onclick = () => navigator.clipboard?.writeText($('textOut').value);
+$('textCopy').onclick = () => navigator.clipboard?.writeText($('textOut').value).catch(() => {});
 $('textDownload').onclick = () =>
-  saveBlob(new Blob([$('textOut').value], { type: 'text/plain' }), 'swap-lite.txt');
+  saveBlob(new Blob([$('textOut').value], { type: 'text/plain' }), 'swap-lite.txt').catch(() => {});
 
 render();
