@@ -5,13 +5,15 @@ PDF → Markdown, shrink photos, swap image/audio/video/document formats — and
 bunch more. Everything runs **on your device**: no uploads, no account, no
 tracking, works offline after first load.
 
-## Get it
+## ⬇️ Download
 
-| Way | How |
-|---|---|
-| **Web / installable app** (fastest) | Open **https://amirmhhd.github.io/swap-lite/** — on Windows use Edge/Chrome → *Install app*, on Android Chrome → *Add to Home screen*. Installs like a real app, ~120 KB, works offline. |
-| **Windows native** | Download `SwapLite_…_x64-setup.exe` (or the portable `swap-lite.exe`) from the **Actions → Build native apps → SwapLite-windows** artifact, or from Releases on version tags. |
-| **Android native** | Download the APK from **Actions → Build native apps → SwapLite-android** artifact, or from Releases. arm64, Android 7+. Debug-signed, so uninstall before installing a newer build. |
+**👉 [github.com/Amirmhhd/swap-lite/releases](https://github.com/Amirmhhd/swap-lite/releases)** — grab the latest release:
+
+| Platform | File | Install |
+|---|---|---|
+| **Windows** | `SwapLite_…_x64-setup.exe` (installer) or `swap-lite.exe` (portable, no install) | Run it. If SmartScreen warns (unsigned app), click *More info → Run anyway*. |
+| **Android** (arm64, Android 7+) | `SwapLite-android-arm64.apk` | Open it and allow *install from this source* when asked. Debug-signed, so uninstall the old build before installing a newer one. |
+| **Web / installable app** | [amirmhhd.github.io/swap-lite](https://amirmhhd.github.io/swap-lite/) | Edge/Chrome → *Install app* (Windows) or Chrome → *Add to Home screen* (Android). ~120 KB, works offline. |
 
 All three are the same app: a tiny web core wrapped by
 [Tauri](https://tauri.app) for the native builds (uses the OS WebView instead
