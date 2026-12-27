@@ -104,13 +104,41 @@ jobs:
         run: npm ci
       - name: Init Android project
         run: npx tauri android init --ci
-      - name: Build Android APK (debug-signed, installable)
-        run: npx tauri android build --debug --apk --target aarch64
+      # Release profile (opt-level=s, LTO, strip=true in Cargo.toml) instead
+      # of --debug: the debug APK was 123 MB of unstripped symbols.
+      # The release APK comes out unsigned, so strip any leftover native
+      # symbols, zipalign, and sign it with a generated key below.
+      - name: Build Android APK (release profile, arm64)
+        run: npx tauri android build --apk --target aarch64
+      - name: Strip, align and sign APK
+        run: |
+          set -eux
+          APK="$(find src-tauri/gen/android/app/build/outputs/apk -name '*.apk' | head -n1)"
+          test -n "$APK"
+          ls -lh "$APK"
+          BT="$ANDROID_HOME/build-tools/35.0.0"
+          STRIP="$(find "$ANDROID_HOME/ndk" -path '*llvm/prebuilt/*/bin/llvm-strip' | head -n1)"
+          WORK="$(mktemp -d)"
+          unzip -q "$APK" -d "$WORK/apk"
+          find "$WORK/apk/lib" -name '*.so' -exec "$STRIP" --strip-all {} + || true
+          rm -rf "$WORK/apk/META-INF"
+          (cd "$WORK/apk" && zip -qr -X "$WORK/unsigned.apk" .)
+          "$BT/zipalign" -f -p 4 "$WORK/unsigned.apk" "$WORK/aligned.apk"
+          keytool -genkeypair -keystore "$WORK/release.keystore" -alias swaplite \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -storepass android -keypass android \
+            -dname "CN=SwapLite, O=Amir, C=IR"
+          mkdir -p dist-android
+          "$BT/apksigner" sign --ks "$WORK/release.keystore" \
+            --ks-pass pass:android --key-pass pass:android \
+            --out dist-android/SwapLite-android-arm64.apk "$WORK/aligned.apk"
+          "$BT/apksigner" verify dist-android/SwapLite-android-arm64.apk
+          ls -lh dist-android/
       - name: Upload Android build
         uses: actions/upload-artifact@v7
         with:
           name: SwapLite-android
-          path: src-tauri/gen/android/app/build/outputs/apk/**/*.apk
+          path: dist-android/*.apk
           if-no-files-found: error
 
   release:
@@ -151,5 +179,5 @@ jobs:
             - **Windows:** `SwapLite_…_x64-setup.exe` (installer) or `swap-lite.exe` (portable, no install).
               If SmartScreen warns (the app is unsigned), click *More info → Run anyway*.
             - **Android (arm64, Android 7+):** `SwapLite-android-arm64.apk`.
-              Allow *install from this source* when asked. Debug-signed, so uninstall the old build before installing a newer one.
+              Allow *install from this source* when asked. Each release is signed with a fresh CI key, so uninstall the old build before installing a newer one.
             - **Web / installable app:** https://amirmhhd.github.io/swap-lite/
