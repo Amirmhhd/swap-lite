@@ -30,7 +30,14 @@ fn sanitize_name(raw: &str) -> String {
         .chars()
         .filter(|c| !c.is_control() && !matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*'))
         .collect();
-    let cleaned = cleaned.trim().trim_matches('.').trim().to_string();
+    let cleaned = cleaned.trim().trim_start_matches('.').trim().to_string();
+    let stem = cleaned.split('.').next().unwrap_or("").to_ascii_uppercase();
+    let cleaned = if matches!(stem.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "COM1" | "COM2" | "COM3" | "COM4" | "COM5"
+        | "COM6" | "COM7" | "COM8" | "COM9" | "LPT1" | "LPT2" | "LPT3" | "LPT4"
+        | "LPT5" | "LPT6" | "LPT7" | "LPT8" | "LPT9") {
+        format!("_{cleaned}")
+    } else { cleaned };
     if cleaned.is_empty() {
         "swap-lite-output".to_string()
     } else {
@@ -57,7 +64,7 @@ async fn save_file(app: tauri::AppHandle, request: Request<'_>) -> Result<String
                 .or_else(|| value.get("data").and_then(|v| v.as_array()))
                 .ok_or_else(|| "Expected file bytes".to_string())?;
             arr.iter()
-                .map(|v| v.as_u64().map(|n| n as u8).ok_or_else(|| "Bad byte value".to_string()))
+                .map(|v| v.as_u64().and_then(|n| u8::try_from(n).ok()).ok_or_else(|| "Bad byte value".to_string()))
                 .collect::<Result<Vec<u8>, String>>()?
         }
     };

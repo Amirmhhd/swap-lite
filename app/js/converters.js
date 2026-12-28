@@ -661,11 +661,17 @@ async function pdfTextPages(file, opts, onProgress) {
         if (fn === OPS.save) stack.push([...ctm]);
         else if (fn === OPS.restore) ctm = stack.pop() || ctm;
         else if (fn === OPS.transform) ctm = mul(ctm, args);
+        else if (fn === OPS.paintFormXObjectBegin) { stack.push([...ctm]); if (args?.[0]) ctm = mul(ctm, args[0]); }
+        else if (fn === OPS.paintFormXObjectEnd) ctm = stack.pop() || ctm;
         else if (fn === OPS.paintImageXObject || fn === OPS.paintInlineImageXObject ||
-                 fn === OPS.paintImageMaskXObject) {
+                 fn === OPS.paintImageMaskXObject || fn === OPS.paintImageXObjectRepeat ||
+                 fn === OPS.paintInlineImageXObjectGroup || fn === OPS.paintImageMaskXObjectGroup) {
           const w = Math.abs(ctm[0]), h = Math.abs(ctm[3]);
-          // skip tiny decorations/logos; keep real figures
-          if (w >= 40 && h >= 40) images.push({ y: ctm[5] + h });
+          // skip tiny decorations/logos; keep real figures; dedupe repeats
+          const y = Math.max(ctm[5], ctm[5] + ctm[3]);
+          if (w >= 40 && h >= 40 && !images.some((im) => Math.abs(im.y - y) < 4)) {
+            images.push({ y });
+          }
         }
       }
     } catch { /* placeholders are best-effort */ }
@@ -697,7 +703,7 @@ async function convertPdf(file, target, opts, onProgress) {
   if (target === 'md' || target === 'txt' || target === 'html') {
     const pages = await pdfTextPages(file, opts, onProgress);
     const md = C.pdfPagesToMarkdown(pages);
-    if (!md.trim()) {
+    if (!pages.some((pg) => pg.items.some((i) => i.str.trim()))) {
       throw new Error('No extractable text in this PDF (it may be scanned images — OCR is not included to keep the app tiny)');
     }
     if (target === 'md') return result(`${base}.md`, md, 'md');

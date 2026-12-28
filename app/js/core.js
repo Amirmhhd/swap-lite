@@ -450,7 +450,7 @@ export function pdfPagesToMarkdown(pages, { pageBreaks = false } = {}) {
   const allLines = pages.map(pageLines);
   // body font size = length-weighted median
   const sizes = [];
-  for (const lines of allLines) for (const l of lines) {
+  for (const lines of allLines) for (const l of lines) { if (l.image) continue;
     for (let k = 0; k < Math.min(20, l.text.length); k++) sizes.push(l.size);
   }
   sizes.sort((a, b) => a - b);
@@ -460,7 +460,7 @@ export function pdfPagesToMarkdown(pages, { pageBreaks = false } = {}) {
     const freq = (pick) => {
       const m = new Map();
       for (const lines of allLines) {
-        const t = pick(lines)?.text;
+        const t = pick(lines.filter((l) => !l.image))?.text;
         if (t) m.set(t, (m.get(t) || 0) + 1);
       }
       return new Set([...m].filter(([, c]) => c >= pages.length * 0.6).map(([t]) => t));
