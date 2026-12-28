@@ -211,3 +211,13 @@ test('RTL (Persian) PDF lines read right-to-left', () => {
   assert.match(md, /مدیریت مصرف انرژی/);
   assert.match(md, /Hello world/);
 });
+
+test('PDF image placeholders land at their position', () => {
+  const page = { pageNum: 45, images: [{ y: 500 }], items: [
+    { str: 'Before figure', x: 100, y: 600, size: 12, w: 80 },
+    { str: 'Figure 3-2 caption', x: 100, y: 450, size: 12, w: 110 },
+  ] };
+  const md = C.pdfPagesToMarkdown([page]);
+  assert.ok(md.indexOf('Before figure') < md.indexOf('[Image — page 45]'));
+  assert.ok(md.indexOf('[Image — page 45]') < md.indexOf('Figure 3-2 caption'));
+});

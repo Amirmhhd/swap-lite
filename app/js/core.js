@@ -432,7 +432,18 @@ function pageLines(page) {
     line.text = text.replace(/\s+/g, ' ').trim();
     line.bold = line.items.some((it) => /bold|black|heavy/i.test(it.font || ''));
   }
-  return lines.filter((l) => l.text);
+  const out = lines.filter((l) => l.text);
+  // Image placeholders at their vertical position, so an AI reading the
+  // Markdown knows a figure was here and can infer it from the caption /
+  // surrounding text. No image bytes, no tokens wasted.
+  for (const img of page.images || []) {
+    out.push({
+      y: img.y, size: 12, items: [], bold: false, image: true,
+      text: `[Image${page.pageNum ? ` — page ${page.pageNum}` : ''}]`,
+    });
+  }
+  out.sort((a, b) => b.y - a.y);
+  return out;
 }
 
 export function pdfPagesToMarkdown(pages, { pageBreaks = false } = {}) {
@@ -484,7 +495,8 @@ export function pdfPagesToMarkdown(pages, { pageBreaks = false } = {}) {
       else if (kind !== 'p' || prev.kind !== 'p') out.push('');
       else if (bigGap) out.push('');
       else if (out.length) out[out.length - 1] += ' '; // wrapped line: join paragraph
-      if (kind === 'p' && prev?.kind === 'p' && !bigGap && out.length && out[out.length - 1] !== '') {
+      if (line.image) { out.push(''); out.push(text); out.push(''); }
+      else if (kind === 'p' && prev?.kind === 'p' && !bigGap && out.length && out[out.length - 1] !== '') {
         out[out.length - 1] += text;
       } else if (kind === 'li') {
         out.push(numbered ? text : `- ${text}`);

@@ -644,7 +644,34 @@ async function pdfTextPages(file, opts, onProgress) {
     const page = await doc.getPage(indices[i] + 1);
     const tc = await page.getTextContent();
     const viewport = page.getViewport({ scale: 1 });
+    // Locate embedded images (for [Image] placeholders in the Markdown)
+    const images = [];
+    try {
+      const ops = await page.getOperatorList();
+      const OPS = pdfjs.OPS;
+      let ctm = [1, 0, 0, 1, 0, 0];
+      const stack = [];
+      const mul = (m, n) => [
+        m[0] * n[0] + m[2] * n[1], m[1] * n[0] + m[3] * n[1],
+        m[0] * n[2] + m[2] * n[3], m[1] * n[2] + m[3] * n[3],
+        m[0] * n[4] + m[2] * n[5] + m[4], m[1] * n[4] + m[3] * n[5] + m[5],
+      ];
+      for (let k = 0; k < ops.fnArray.length; k++) {
+        const fn = ops.fnArray[k], args = ops.argsArray[k];
+        if (fn === OPS.save) stack.push([...ctm]);
+        else if (fn === OPS.restore) ctm = stack.pop() || ctm;
+        else if (fn === OPS.transform) ctm = mul(ctm, args);
+        else if (fn === OPS.paintImageXObject || fn === OPS.paintInlineImageXObject ||
+                 fn === OPS.paintImageMaskXObject) {
+          const w = Math.abs(ctm[0]), h = Math.abs(ctm[3]);
+          // skip tiny decorations/logos; keep real figures
+          if (w >= 40 && h >= 40) images.push({ y: ctm[5] + h });
+        }
+      }
+    } catch { /* placeholders are best-effort */ }
     pages.push({
+      pageNum: indices[i] + 1,
+      images,
       width: viewport.width,
       height: viewport.height,
       items: tc.items.filter((it) => 'str' in it).map((it) => ({
