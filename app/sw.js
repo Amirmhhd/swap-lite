@@ -1,7 +1,7 @@
 // SwapLite service worker: app shell cached up-front (tiny),
 // heavy converter libraries cached lazily on first use. Fully offline after that.
 // Bump VERSION on every release so old caches are purged on activate.
-const VERSION = 'swaplite-v2';
+const VERSION = 'swaplite-v3';
 const SHELL = [
   '.', 'index.html', 'styles.css', 'manifest.webmanifest',
   'js/main.js', 'js/core.js', 'js/converters.js',

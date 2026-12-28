@@ -12,7 +12,7 @@ tracking, works offline after first load.
 | Platform | File | Install |
 |---|---|---|
 | **Windows** | `SwapLite_…_x64-setup.exe` (installer) or `swap-lite.exe` (portable, no install) | Run it. If SmartScreen warns (unsigned app), click *More info → Run anyway*. |
-| **Android** (arm64, Android 7+) | `SwapLite-android-arm64.apk` | Open it and allow *install from this source* when asked. CI-signed, so uninstall the old build before installing a newer one. |
+| **Android** (arm64, Android 7+) | `SwapLite-android-arm64.apk` | Open it and allow *install from this source* when asked. Signed with the SwapLite release key; uninstall v0.1.0/v0.1.1 first if present. |
 | **Web / installable app** | [amirmhhd.github.io/swap-lite](https://amirmhhd.github.io/swap-lite/) | Edge/Chrome → *Install app* (Windows) or Chrome → *Add to Home screen* (Android). ~120 KB, works offline. |
 
 All three are the same app: a tiny web core wrapped by

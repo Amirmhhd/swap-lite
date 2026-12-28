@@ -148,7 +148,7 @@ function render() {
           : '';
     const outputs = item.outputs
       ? `<div class="outputs">${item.outputs.map((o, idx) =>
-          `<button class="btn primary" data-download="${item.id}:${idx}">⬇ ${escapeHtml(o.name)}</button>`).join('')}</div>`
+          `<button class="btn primary" data-download="${item.id}:${idx}">💾 Save ${escapeHtml(o.name)}</button>`).join('')}</div>`
       : '';
     return `<li class="item" data-id="${item.id}">
       <div class="item-row">
@@ -183,7 +183,16 @@ $('queue').addEventListener('click', async (e) => {
   if (dl) {
     const [id, idx] = dl.split(':').map(Number);
     const output = items.find((i) => i.id === id)?.outputs?.[idx];
-    if (output) await saveBlob(output.blob, output.name).catch(() => {});
+    if (output) {
+      try {
+        await saveBlob(output.blob, output.name);
+        $('summary').textContent = `✓ Saved ${output.name}`;
+      } catch (err) {
+        if (!/cancel/i.test(err?.message || '')) {
+          $('summary').textContent = `⚠️ Save failed: ${err?.message || err}`;
+        }
+      }
+    }
   }
 });
 
@@ -200,10 +209,15 @@ async function runItem(item, opts) {
       if (status) status.textContent = label;
     });
     item.status = 'done';
-    // auto-download single results in the browser; in Tauri the save dialog
-    // appears from the download button instead (avoids dialog spam in batch)
-    if (item.outputs.length === 1 && !window.__TAURI__) {
-      await saveBlob(item.outputs[0].blob, item.outputs[0].name).catch(() => {});
+    // single result: save right away (browser download / native save dialog).
+    // Batch results use the per-file Save buttons to avoid dialog spam.
+    if (item.outputs.length === 1 && items.length === 1) {
+      try {
+        await saveBlob(item.outputs[0].blob, item.outputs[0].name);
+        item.saved = true;
+      } catch (err) {
+        if (!/cancel/i.test(err?.message || '')) item.error = `Save failed: ${err?.message || err}`;
+      }
     }
   } catch (err) {
     item.status = 'error';
