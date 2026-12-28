@@ -110,29 +110,39 @@ jobs:
       # symbols, zipalign, and sign it with a generated key below.
       - name: Build Android APK (release profile, arm64)
         run: npx tauri android build --apk --target aarch64
-      - name: Strip, align and sign APK
+      # IMPORTANT: never unzip/re-zip the APK — that recompresses entries
+      # Android requires stored (lib/*.so, resources.arsc) and the package
+      # becomes "invalid" on install (v0.1.1 bug). The release profile
+      # already strips symbols; just align + sign the original APK.
+      - name: Align and sign APK
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
         run: |
           set -eux
           APK="$(find src-tauri/gen/android/app/build/outputs/apk -name '*.apk' | head -n1)"
           test -n "$APK"
           ls -lh "$APK"
           BT="$ANDROID_HOME/build-tools/35.0.0"
-          STRIP="$(find "$ANDROID_HOME/ndk" -path '*llvm/prebuilt/*/bin/llvm-strip' | head -n1)"
           WORK="$(mktemp -d)"
-          unzip -q "$APK" -d "$WORK/apk"
-          find "$WORK/apk/lib" -name '*.so' -exec "$STRIP" --strip-all {} + || true
-          rm -rf "$WORK/apk/META-INF"
-          (cd "$WORK/apk" && zip -qr -X "$WORK/unsigned.apk" .)
-          "$BT/zipalign" -f -p 4 "$WORK/unsigned.apk" "$WORK/aligned.apk"
-          keytool -genkeypair -keystore "$WORK/release.keystore" -alias swaplite \
-            -keyalg RSA -keysize 2048 -validity 10000 \
-            -storepass android -keypass android \
-            -dname "CN=SwapLite, O=Amir, C=IR"
+          "$BT/zipalign" -f -p 4 "$APK" "$WORK/aligned.apk"
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$WORK/release.p12"
+            KS_PASS="$KEYSTORE_PASSWORD"
+          else
+            keytool -genkeypair -keystore "$WORK/release.p12" -alias swaplite \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass android -keypass android \
+              -dname "CN=SwapLite, O=Amir, C=IR"
+            KS_PASS=android
+          fi
           mkdir -p dist-android
-          "$BT/apksigner" sign --ks "$WORK/release.keystore" \
-            --ks-pass pass:android --key-pass pass:android \
+          "$BT/apksigner" sign --ks "$WORK/release.p12" --ks-key-alias swaplite \
+            --ks-pass "pass:$KS_PASS" --key-pass "pass:$KS_PASS" \
             --out dist-android/SwapLite-android-arm64.apk "$WORK/aligned.apk"
-          "$BT/apksigner" verify dist-android/SwapLite-android-arm64.apk
+          "$BT/apksigner" verify --verbose dist-android/SwapLite-android-arm64.apk
+          "$BT/zipalign" -c -p 4 dist-android/SwapLite-android-arm64.apk
+          python3 -c "import zipfile,sys; z=zipfile.ZipFile('dist-android/SwapLite-android-arm64.apk'); bad=[i.filename for i in z.infolist() if (i.filename.startswith('lib/') or i.filename=='resources.arsc') and i.compress_type!=zipfile.ZIP_STORED]; print('stored-entry check:', 'FAIL '+str(bad) if bad else 'OK'); sys.exit(1 if bad else 0)"
           ls -lh dist-android/
       - name: Upload Android build
         uses: actions/upload-artifact@v7
@@ -179,5 +189,5 @@ jobs:
             - **Windows:** `SwapLite_…_x64-setup.exe` (installer) or `swap-lite.exe` (portable, no install).
               If SmartScreen warns (the app is unsigned), click *More info → Run anyway*.
             - **Android (arm64, Android 7+):** `SwapLite-android-arm64.apk`.
-              Allow *install from this source* when asked. Each release is signed with a fresh CI key, so uninstall the old build before installing a newer one.
+              Allow *install from this source* when asked. Signed with SwapLite's release key. If you installed v0.1.0/v0.1.1, uninstall that first (different key), then install this — future updates will install over the top.
             - **Web / installable app:** https://amirmhhd.github.io/swap-lite/
