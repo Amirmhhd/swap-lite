@@ -47,9 +47,19 @@ fn sanitize_name(raw: &str) -> String {
 /// from the save dialog work, not just plain filesystem paths.
 #[tauri::command]
 async fn save_file(app: tauri::AppHandle, request: Request<'_>) -> Result<String, String> {
+    // Windows sends a raw IPC body; Android WebView delivers JSON instead.
+    // Accept both so saving works on every platform.
     let data: Vec<u8> = match request.body() {
         InvokeBody::Raw(bytes) => bytes.clone(),
-        _ => return Err("Expected raw bytes".to_string()),
+        InvokeBody::Json(value) => {
+            let arr = value
+                .as_array()
+                .or_else(|| value.get("data").and_then(|v| v.as_array()))
+                .ok_or_else(|| "Expected file bytes".to_string())?;
+            arr.iter()
+                .map(|v| v.as_u64().map(|n| n as u8).ok_or_else(|| "Bad byte value".to_string()))
+                .collect::<Result<Vec<u8>, String>>()?
+        }
     };
     let raw_name = request
         .headers()

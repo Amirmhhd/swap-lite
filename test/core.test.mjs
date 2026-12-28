@@ -197,3 +197,17 @@ test('audit fixes: zip CRC, safe links, page range, csv, pdf latin1, odt, sparse
   assert.equal(sheets[0].rows.length, 5);
   assert.equal(sheets[0].rows[4][0], 'deep');
 });
+
+test('RTL (Persian) PDF lines read right-to-left', () => {
+  // items placed visually: first word of the sentence is rightmost
+  const page = { items: [
+    { str: 'انرژی', x: 100, y: 700, size: 12, w: 40 },
+    { str: 'مصرف', x: 200, y: 700, size: 12, w: 40 },
+    { str: 'مدیریت', x: 300, y: 700, size: 12, w: 45 },
+    { str: 'Hello', x: 100, y: 660, size: 12, w: 35 },
+    { str: 'world', x: 145, y: 660, size: 12, w: 35 },
+  ] };
+  const md = C.pdfPagesToMarkdown([page]);
+  assert.match(md, /مدیریت مصرف انرژی/);
+  assert.match(md, /Hello world/);
+});

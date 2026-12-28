@@ -408,16 +408,25 @@ function pageLines(page) {
   }
   lines.sort((a, b) => b.y - a.y);
   for (const line of lines) {
-    line.items.sort((a, b) => a.x - b.x);
+    // RTL scripts (Persian/Arabic/Hebrew): PDF items are placed visually,
+    // so reading order is right-to-left. Sorting left-to-right reverses
+    // every line into gibberish.
+    const joined = line.items.map((it) => it.str).join('');
+    const rtlChars = (joined.match(/[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF]/g) || []).length;
+    const rtl = rtlChars > joined.replace(/\s/g, '').length * 0.3;
+    line.items.sort((a, b) => rtl ? b.x - a.x : a.x - b.x);
     let text = '';
     let prev = null;
     for (const it of line.items) {
       if (prev) {
-        const gap = it.x - (prev.x + (prev.w || prev.str.length * prev.size * 0.5));
-        if (gap > it.size * 4) text += ' | ';
-        else if (gap > it.size * 0.22 && !text.endsWith(' ') && !it.str.startsWith(' ')) text += ' ';
+        const gap = rtl
+          ? prev.x - (it.x + (it.w || it.str.length * it.size * 0.5))
+          : it.x - (prev.x + (prev.w || prev.str.length * prev.size * 0.5));
+        if (!rtl && gap > it.size * 4) text += ' | ';
+        else if (gap > it.size * 0.18 && !text.endsWith(' ') && !it.str.startsWith(' ')) text += ' ';
       }
-      text += it.str;
+      // NFKC folds Arabic presentation forms back to normal letters
+      text += it.str.normalize('NFKC');
       prev = it;
     }
     line.text = text.replace(/\s+/g, ' ').trim();
