@@ -401,7 +401,30 @@ function pageLines(page) {
   const lines = [];
   for (const it of items) {
     const tol = Math.max(2, it.size * 0.45);
-    let line = lines.find((l) => Math.abs(l.y - it.y) <= tol);
+    // Grouping must keep the original semantics: the FIRST line (highest
+    // y) within tol wins, not the closest/last one. Items are sorted by y
+    // descending and a line's y is its first item's y, so `lines` is
+    // always in descending-y order and every line has y >= it.y. That
+    // makes the first match findable without scanning all lines (the old
+    // lines.find was O(items x lines) on dense pages):
+    // - fast path: the last line matches and the line above it is already
+    //   out of tolerance, so no earlier line can match (common case:
+    //   consecutive items on the same line);
+    // - otherwise binary-search for the first line with y <= it.y + tol,
+    //   which is exactly the first line within tol, if one exists.
+    let line = null;
+    const last = lines[lines.length - 1];
+    if (last && Math.abs(last.y - it.y) <= tol &&
+        (lines.length < 2 || lines[lines.length - 2].y > it.y + tol)) {
+      line = last;
+    } else if (lines.length) {
+      let lo = 0, hi = lines.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (lines[mid].y > it.y + tol) lo = mid + 1; else hi = mid;
+      }
+      if (lo < lines.length && Math.abs(lines[lo].y - it.y) <= tol) line = lines[lo];
+    }
     if (!line) { line = { y: it.y, items: [], size: it.size }; lines.push(line); }
     line.items.push(it);
     line.size = Math.max(line.size, it.size);
@@ -521,7 +544,7 @@ export function parsePageRange(spec, total) {
     const m = /^\s*(\d+)\s*(?:-\s*(\d+)\s*)?$/.exec(part);
     if (!m) throw new Error(`Invalid page range "${spec}" — use e.g. 1-3,5`);
     const a = +m[1], b = m[2] ? +m[2] : a;
-    for (let pg = Math.min(a, b); pg <= Math.max(a, b); pg++) {
+    for (let pg = Math.max(1, Math.min(a, b)); pg <= Math.min(total, Math.max(a, b)); pg++) {
       if (pg >= 1 && pg <= total) set.add(pg - 1);
     }
   }

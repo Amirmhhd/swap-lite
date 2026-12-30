@@ -221,3 +221,63 @@ test('PDF image placeholders land at their position', () => {
   assert.ok(md.indexOf('Before figure') < md.indexOf('[Image — page 45]'));
   assert.ok(md.indexOf('[Image — page 45]') < md.indexOf('Figure 3-2 caption'));
 });
+
+test('pageLines grouping: first line within tolerance wins; dense pages stay ordered', () => {
+  // 'big' (tol 9) is within tolerance of BOTH lines y=100 and y=97;
+  // original semantics join the first (highest) line, not the last one.
+  const tricky = { items: [
+    { str: 'top', x: 50, y: 100, size: 4, w: 20 },
+    { str: 'mid', x: 50, y: 97, size: 4, w: 20 },
+    { str: 'big', x: 100, y: 95, size: 20, w: 40 },
+  ] };
+  assert.equal(C.pdfPagesToText([tricky]), 'top big\nmid\n');
+  // dense page: 600 lines x 5 items, fed in reverse order
+  const items = [];
+  for (let i = 599; i >= 0; i--) {
+    for (let j = 4; j >= 0; j--) {
+      items.push({ str: `L${i}w${j}`, x: 50 + j * 60, y: 10000 - i * 14, size: 10, w: 40 });
+    }
+  }
+  const lines = C.pdfPagesToText([{ items }]).trim().split('\n');
+  assert.equal(lines.length, 600);
+  assert.equal(lines[0], 'L0w0 L0w1 L0w2 L0w3 L0w4');
+  assert.equal(lines[599], 'L599w0 L599w1 L599w2 L599w3 L599w4');
+});
+
+test('student tools: photo->PDF, shrink/rotate PDF, ID photo helpers', async () => {
+  // converters.js has no top-level DOM use, so its pure helpers test in Node.
+  const V = await import('../app/js/converters.js');
+  const labels = (name, type) => V.outputsFor({ name, type }).map((o) => `${o.id}:${o.label}`);
+  for (const name of ['a.jpg', 'a.png', 'a.webp', 'a.heic']) {
+    assert.ok(labels(name, 'image/*').includes('pdf:PDF (one page)'), name);
+    assert.ok(labels(name, 'image/*').some((l) => l.startsWith('id-jpg:')), name);
+  }
+  const pdfOut = labels('notes.pdf', 'application/pdf');
+  assert.ok(pdfOut.includes('pdf-shrink:Shrink PDF (smaller file)'));
+  assert.ok(pdfOut.includes('pdf-rotate:Rotate PDF pages'));
+
+  // ID presets are exact 300-dpi sizes; unknown ids fall back to 3x4 cm.
+  assert.deepEqual(V.idPhotoPreset('3x4cm'), { w: 354, h: 472 });
+  assert.deepEqual(V.idPhotoPreset('35x45mm'), { w: 413, h: 531 });
+  assert.deepEqual(V.idPhotoPreset('2x2in'), { w: 600, h: 600 });
+  assert.deepEqual(V.idPhotoPreset('nope'), { w: 354, h: 472 });
+  // Center crop: wide photo -> portrait ID shape keeps full height, centered.
+  assert.deepEqual(V.centerCropRect(4000, 3000, 354, 472), { x: 875, y: 0, w: 2250, h: 3000 });
+  // Tall photo -> square keeps full width, centered vertically.
+  assert.deepEqual(V.centerCropRect(1000, 2000, 600, 600), { x: 0, y: 500, w: 1000, h: 1000 });
+  assert.throws(() => V.centerCropRect(0, 100, 354, 472), /no size/);
+
+  // Shrink presets: A4 (595x842 pt) uses the preset scale; huge pages cap out.
+  assert.equal(V.pdfShrinkScale(595, 842, 'balanced'), 1.5);
+  assert.equal(V.pdfShrinkScale(595, 842, 'smallest'), 1);
+  assert.equal(V.pdfShrinkScale(595, 842, 'bogus'), 1.5); // default balanced
+  assert.ok(Math.abs(V.pdfShrinkScale(2000, 3000, 'sharper') - 2000 / 3000) < 1e-9);
+  assert.ok(V.pdfShrinkPreset('smallest').quality < V.pdfShrinkPreset('balanced').quality);
+
+  // Rotation adds to the page's existing angle and wraps.
+  assert.equal(V.rotatedAngle(0, 90), 90);
+  assert.equal(V.rotatedAngle(90, 90), 180);
+  assert.equal(V.rotatedAngle(270, 180), 90);
+  assert.equal(V.rotatedAngle(0, -90), 270);
+  assert.throws(() => V.rotatedAngle(0, 45), /90/);
+});

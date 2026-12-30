@@ -52,13 +52,17 @@ export function outputsFor(file) {
   switch (cat) {
     case 'image':
       return [
-        out('jpg', 'JPG photo'), out('webp', 'WebP (smallest)'), out('png', 'PNG'),
-        out('bmp', 'BMP'), out('ico', 'ICO icon'), out('svg', 'SVG'), out('pdf', 'PDF'),
+        out('jpg', 'JPG photo'), out('pdf', 'PDF (one page)'),
+        out('id-jpg', 'ID / passport photo (JPG)'),
+        out('webp', 'WebP (smallest)'), out('png', 'PNG'),
+        out('bmp', 'BMP'), out('ico', 'ICO icon'), out('svg', 'SVG'),
         ...universal,
       ].filter((o) => o.id === 'jpg' || (o.id !== ext && !(ext === 'jpeg' && o.id === 'jpg'))); // JPG always offered (re-shrink)
     case 'pdf':
       return [
         out('md', 'Markdown (.md)'), out('txt', 'Plain text'), out('html', 'HTML'),
+        out('pdf-shrink', 'Shrink PDF (smaller file)'),
+        out('pdf-rotate', 'Rotate PDF pages'),
         out('png', 'Page images PNG'), out('jpg', 'Page images JPG'),
         out('pdf-split', 'Split into pages (ZIP)'), ...universal,
       ];
@@ -91,6 +95,51 @@ export function outputsFor(file) {
     default:
       return universal;
   }
+}
+
+// ------------------------------------------------- student helpers (pure)
+// ID / passport photo sizes at 300 dpi (4×6 print included for photo shops).
+export const ID_PHOTO_PRESETS = {
+  '3x4cm': { w: 354, h: 472 }, // 3×4 cm — common student/ID size
+  '35x45mm': { w: 413, h: 531 }, // 35×45 mm — passport size
+  '2x2in': { w: 600, h: 600 }, // 2×2 inch — US passport / visa
+  '4x6in': { w: 1200, h: 1800 }, // 4×6 inch print (portrait)
+};
+export const idPhotoPreset = (id) => ID_PHOTO_PRESETS[id] || ID_PHOTO_PRESETS['3x4cm'];
+
+/** Largest centered crop of srcW×srcH matching the target aspect ratio. */
+export function centerCropRect(srcW, srcH, targetW, targetH) {
+  if (!(srcW > 0) || !(srcH > 0) || !(targetW > 0) || !(targetH > 0)) {
+    throw new Error('Photo has no size to crop');
+  }
+  const scale = Math.min(srcW / targetW, srcH / targetH);
+  const w = Math.max(1, Math.floor(targetW * scale));
+  const h = Math.max(1, Math.floor(targetH * scale));
+  return { x: Math.floor((srcW - w) / 2), y: Math.floor((srcH - h) / 2), w, h };
+}
+
+// Shrink-PDF strength: render scale (1 = 72 dpi), JPEG quality, and a cap on
+// the longest rendered side so poster-size pages stay sane.
+export const PDF_SHRINK_PRESETS = {
+  smallest: { scale: 1, quality: 55, maxDim: 1100 },
+  balanced: { scale: 1.5, quality: 72, maxDim: 1500 },
+  sharper: { scale: 2, quality: 82, maxDim: 2000 },
+};
+export const pdfShrinkPreset = (id) => PDF_SHRINK_PRESETS[id] || PDF_SHRINK_PRESETS.balanced;
+
+/** Render scale for one page (size in PDF points) under a shrink preset. */
+export function pdfShrinkScale(pageW, pageH, presetId) {
+  const preset = pdfShrinkPreset(presetId);
+  const longest = Math.max(pageW, pageH);
+  if (!(longest > 0)) return preset.scale;
+  return Math.min(preset.scale, preset.maxDim / longest);
+}
+
+/** Add a 90/180/270 turn to a page's current rotation, normalized to 0–359. */
+export function rotatedAngle(current, turn) {
+  const t = ((Number(turn) || 0) % 360 + 360) % 360;
+  if (t % 90 !== 0) throw new Error('Rotate by 90°, 180° or 270°');
+  return (((Number(current) || 0) + t) % 360 + 360) % 360;
 }
 
 const blobOf = (data, ext) => new Blob([data], { type: C.mimeOf(ext) });
@@ -249,7 +298,32 @@ async function convertImage(file, target, opts, onProgress) {
   const img = await decodeImage(file);
   try {
   onProgress(0.4, 'Decoded');
-  const needBg = ['jpg', 'bmp'].includes(target);
+  if (target === 'id-jpg') {
+    // Exact print size: center-crop to the preset's shape, then resize.
+    // Rotate/flip/black-&-white still apply; "shrink to at most KB" too
+    // (handy for upload limits), though that may shrink below the preset.
+    const preset = idPhotoPreset(opts.idPhotoSize);
+    const flat = drawToCanvas(img, {
+      maxDim: 2400, rotate: opts.rotate, flip: opts.flip,
+      grayscale: opts.grayscale, background: '#ffffff',
+    });
+    const crop = centerCropRect(flat.width, flat.height, preset.w, preset.h);
+    const canvas = document.createElement('canvas');
+    canvas.width = preset.w;
+    canvas.height = preset.h;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(flat, crop.x, crop.y, crop.w, crop.h, 0, 0, preset.w, preset.h);
+    flat.width = 0; flat.height = 0;
+    onProgress(0.7, 'Encoding');
+    const blob = await encodeCanvas(canvas, 'jpg', {
+      quality: Math.max(opts.quality ?? 90, 88), targetKB: opts.targetKB,
+    });
+    onProgress(1, 'Done');
+    return [{ name: `${base}-id.jpg`, blob }];
+  }
+  const needBg = ['jpg', 'bmp', 'pdf'].includes(target);
   const canvas = drawToCanvas(img, {
     ...opts,
     maxDim: target === 'ico' ? 256 : opts.maxDim,
@@ -282,9 +356,14 @@ export async function imagesToOnePdf(files, opts = {}, onProgress = () => {}) {
   const images = [];
   for (let i = 0; i < files.length; i++) {
     const img = await decodeImage(files[i]);
-    const canvas = drawToCanvas(img, { maxDim: opts.maxDim || 2000, background: '#ffffff' });
+    const canvas = drawToCanvas(img, {
+      maxDim: opts.maxDim || 2000, background: '#ffffff',
+      rotate: opts.rotate, flip: opts.flip, grayscale: opts.grayscale,
+    });
     img.close?.();
-    const jpg = await encodeCanvas(canvas, 'jpg', { quality: 90 });
+    const jpg = await encodeCanvas(canvas, 'jpg', {
+      quality: Math.max(opts.quality ?? 90, 85),
+    });
     images.push({
       kind: 'jpeg', data: new Uint8Array(await jpg.arrayBuffer()),
       w: canvas.width, h: canvas.height,
@@ -744,6 +823,66 @@ async function convertPdf(file, target, opts, onProgress) {
     } finally {
       await doc.destroy().catch(() => {});
     }
+  }
+  if (target === 'pdf-shrink') {
+    // Re-render every page smaller as JPEG and rebuild the PDF. Pages become
+    // pictures, so text is no longer selectable — that's the trade for size.
+    const preset = pdfShrinkPreset(opts.pdfShrink);
+    const pdfjs = await loadPdfJs();
+    const doc = await pdfjs.getDocument({ data: await file.arrayBuffer() }).promise;
+    try {
+      const images = [];
+      for (let i = 0; i < doc.numPages; i++) {
+        const page = await doc.getPage(i + 1);
+        const pageSize = page.getViewport({ scale: 1 });
+        const viewport = page.getViewport({
+          scale: pdfShrinkScale(pageSize.width, pageSize.height, opts.pdfShrink),
+        });
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.floor(viewport.width));
+        canvas.height = Math.max(1, Math.floor(viewport.height));
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        await page.render({ canvasContext: ctx, viewport }).promise;
+        const jpg = await encodeCanvas(canvas, 'jpg', { quality: preset.quality });
+        images.push({
+          kind: 'jpeg', data: new Uint8Array(await jpg.arrayBuffer()),
+          w: canvas.width, h: canvas.height,
+        });
+        page.cleanup();
+        canvas.width = 0; canvas.height = 0; // release backing store
+        onProgress((i + 1) / doc.numPages, `Shrinking page ${i + 1}/${doc.numPages}`);
+      }
+      const pdf = await C.imagesToPdf(images);
+      // Already tiny? Hand back the original rather than a bigger "shrunk" file.
+      if (pdf.length >= file.size) {
+        return result(`${base}-small.pdf`, new Uint8Array(await file.arrayBuffer()), 'pdf');
+      }
+      return result(`${base}-small.pdf`, pdf, 'pdf');
+    } finally {
+      await doc.destroy().catch(() => {});
+    }
+  }
+  if (target === 'pdf-rotate') {
+    const { PDFDocument, degrees } = await loadPdfLib();
+    let src;
+    try {
+      src = await PDFDocument.load(await file.arrayBuffer());
+    } catch (err) {
+      if (/encrypt|password/i.test(err?.message || '')) {
+        throw new Error('This PDF is password-protected — remove the password first');
+      }
+      throw err;
+    }
+    const turn = opts.pdfRotate || 90;
+    const indices = C.parsePageRange(opts.pdfPages, src.getPageCount());
+    for (const i of indices) {
+      const page = src.getPage(i);
+      page.setRotation(degrees(rotatedAngle(page.getRotation().angle, turn)));
+    }
+    onProgress(0.9, 'Saving');
+    return result(`${base}-rotated.pdf`, await src.save(), 'pdf');
   }
   if (target === 'pdf-split') {
     const { PDFDocument } = await loadPdfLib();

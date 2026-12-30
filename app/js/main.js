@@ -76,6 +76,9 @@ function readOpts() {
     gifWidth: num('optGifWidth') || 480,
     pdfPages: $('optPdfPages').value,
     pdfScale: num('optPdfScale') || 2,
+    pdfShrink: $('optPdfShrink').value,
+    pdfRotate: num('optPdfRotate') || 90,
+    idPhotoSize: $('optIdPhotoSize').value,
   };
 }
 $('optQuality').oninput = (e) => { $('qualityOut').textContent = e.target.value; };

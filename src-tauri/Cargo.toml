@@ -1,6 +1,6 @@
 [package]
 name = "swap-lite"
-version = "0.1.5"
+version = "0.1.6"
 description = "SwapLite — tiny offline file converter"
 authors = ["Amir"]
 edition = "2021"

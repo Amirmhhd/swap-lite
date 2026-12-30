@@ -41,12 +41,12 @@
     <p class="drop-title">Drop files here</p>
     <p class="drop-sub">or click to browse · paste an image · batch supported</p>
     <input id="fileInput" type="file" multiple hidden
-      accept=".pdf,.jpg,.jpeg,.png,.webp,.gif,.bmp,.avif,.svg,.ico,.heic,.heif,.mp3,.wav,.ogg,.opus,.flac,.m4a,.aac,.webm,.mp4,.mov,.mkv,.docx,.pptx,.epub,.md,.markdown,.txt,.html,.htm,.rtf,.xlsx,.csv,.tsv,.json,.xml,.zip,.gz">
+      accept=".pdf,.jpg,.jpeg,.png,.webp,.gif,.bmp,.avif,.svg,.ico,.heic,.heif,.tif,.tiff,.mp3,.wav,.ogg,.opus,.flac,.m4a,.aac,.webm,.mp4,.mov,.mkv,.docx,.pptx,.epub,.md,.markdown,.txt,.html,.htm,.rtf,.xlsx,.csv,.tsv,.json,.xml,.zip,.gz">
   </section>
 
   <section id="features" class="features" aria-label="What SwapLite converts">
-    <button class="feature" data-accept=".pdf"><span>📄</span><b>PDF → Markdown</b><small>also text, HTML, page images, split &amp; merge</small></button>
-    <button class="feature" data-accept="image/*"><span>🖼️</span><b>Shrink photos</b><small>JPG · PNG · WebP · BMP · ICO · SVG · PDF, target KB</small></button>
+    <button class="feature" data-accept=".pdf"><span>📄</span><b>PDF → Markdown</b><small>also text, HTML, page images, split, merge, shrink &amp; rotate</small></button>
+    <button class="feature" data-accept="image/*"><span>🖼️</span><b>Photo → PDF &amp; shrink photos</b><small>one photo = PDF (one page) · many photos = one PDF · JPG · PNG · WebP · ID photo, target KB</small></button>
     <button class="feature" data-accept="audio/*,.flac,.m4a,.opus"><span>🎵</span><b>Audio swap</b><small>MP3 · WAV · Opus · OGG, bitrate, trim, normalize</small></button>
     <button class="feature" data-accept="video/*"><span>🎬</span><b>Video &amp; GIF</b><small>MP4 · WebM · GIF · extract audio · thumbnail</small></button>
     <button class="feature" data-accept=".docx,.pptx,.epub,.md,.txt,.html,.rtf"><span>📝</span><b>Documents</b><small>Word · PowerPoint · EPUB · Markdown · HTML · PDF</small></button>
@@ -85,6 +85,13 @@
             <select id="optRotate">
               <option value="0">0°</option><option value="90">90°</option>
               <option value="180">180°</option><option value="270">270°</option>
+            </select></label>
+          <label>ID photo size (for “ID / passport photo”)
+            <select id="optIdPhotoSize">
+              <option value="3x4cm" selected>3×4 cm (354×472)</option>
+              <option value="35x45mm">Passport 35×45 mm (413×531)</option>
+              <option value="2x2in">2×2 inch (600×600)</option>
+              <option value="4x6in">4×6 inch print (1200×1800)</option>
             </select></label>
           <label class="check"><input id="optGrayscale" type="checkbox"> Black &amp; white</label>
           <label class="check"><input id="optFlip" type="checkbox"> Flip sideways</label>
@@ -136,6 +143,18 @@
               <option value="1">1× (small)</option><option value="2" selected>2×</option>
               <option value="3">3× (sharp)</option>
             </select></label>
+          <label>Shrink PDF size (for “Shrink PDF”)
+            <select id="optPdfShrink">
+              <option value="smallest">Smallest file</option>
+              <option value="balanced" selected>Smaller file (good for sending)</option>
+              <option value="sharper">Sharper, still smaller</option>
+            </select></label>
+          <label>Rotate PDF pages by (pages above, empty = all)
+            <select id="optPdfRotate">
+              <option value="90" selected>90°</option><option value="180">180°</option>
+              <option value="270">270°</option>
+            </select></label>
+          <p class="hint">Shrink PDF turns pages into pictures, so its text won't be selectable or searchable. Rotate keeps everything as-is.</p>
         </fieldset>
       </div>
       <p id="realtimeHint" class="hint" hidden>Note: video re-encode and Opus/OGG run in real time (a 1-minute clip takes ~1 minute). MP3/WAV/image/PDF conversions are fast.</p>
